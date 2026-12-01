@@ -27,6 +27,38 @@ app.provide('scrollMainTo', () => {})
 ;(window as any).listenProbe = {
   entries: () => neteaseListenEntries.value,
   diagnostics: () => getNeteaseListenSyncDiagnostics('fixture'),
+  seedDatedDifference: () => {
+    neteaseListenEntries.value = []
+    for (const seconds of [1840, 887]) {
+      const [receipt] = recordNeteaseListenSegment({
+        accountId: 'fixture',
+        sessionId: `dated-source-${seconds}`,
+        startedAt: Date.now() - seconds * 1000,
+        endedAt: Date.now(),
+        seconds,
+        params: { id: seconds, sourceid: 2, total: 3000 }
+      })
+      markNeteaseListenEntryAccepted(receipt.id)
+      if (seconds === 1840) {
+        const key = `today:${receipt.dateKey}`
+        neteaseListenEntries.value = neteaseListenEntries.value.map((entry) =>
+          entry.id === receipt.id ? { ...entry, confirmedByPeriod: { [key]: seconds } } : entry
+        )
+      }
+    }
+  },
+  addFreshReceipt: (seconds: number) => {
+    const [receipt] = recordNeteaseListenSegment({
+      accountId: 'fixture',
+      sessionId: `fresh-${crypto.randomUUID()}`,
+      startedAt: Date.now() - seconds * 1000,
+      endedAt: Date.now(),
+      seconds,
+      params: { id: 3, sourceid: 2, total: 300, name: 'New fixture' }
+    })
+    markNeteaseListenEntryAccepted(receipt.id)
+    return receipt.id
+  },
   addHistoricalReceipt: () => {
     const yesterday = new Date()
     yesterday.setDate(yesterday.getDate() - 1)

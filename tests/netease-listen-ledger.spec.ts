@@ -6,6 +6,9 @@ import {
   dismissNeteaseListenReportRegression,
   claimPendingNeteaseListenEntries,
   getNeteaseListenLedgerTotals,
+  getNeteaseListenDayAudits,
+  getNeteaseUnmatchedListenSeconds,
+  prepareNeteaseListenReportBatch,
   flushNeteaseListenLedger,
   recoverNeteaseListenLedgerBackup,
   getNeteaseHistoricalReplayPreview,
@@ -118,6 +121,13 @@ test('uses daily report confirmation for the month even when the month total dro
   const dayStart = new Date(2026, 9, 8).getTime()
   const monthStart = new Date(2026, 9, 1).getTime()
   const dayEnd = dayStart + 86_400_000 - 1
+  reconcileNeteaseListenReport({
+    accountId,
+    periodKey: 'today:2026-10-08',
+    rangeStart: dayStart,
+    rangeEnd: dayEnd,
+    remoteSeconds: 1000
+  })
   const [entry] = recordNeteaseListenSegment({
     accountId,
     sessionId: 'today-session',
@@ -174,7 +184,7 @@ test('uses daily report confirmation for the month even when the month total dro
   ).toBe(0)
 })
 
-test('uses a month-report confirmation for the same segment when todays details lag', () => {
+test('does not assign monthly growth to a song when daily details lag', () => {
   const accountId = 'month-ahead-of-today'
   const dayStart = new Date(2026, 9, 13).getTime()
   const dayEnd = new Date(2026, 9, 14).getTime() - 1
@@ -216,9 +226,9 @@ test('uses a month-report confirmation for the same segment when todays details 
     remoteSeconds: 3720
   })
 
-  expect(getNeteaseListenLedgerTotals(accountId, dayStart, dayEnd, dayKey).accepted).toBe(0)
-  expect(getNeteaseListenLedgerTotals(accountId, monthStart, dayEnd, periodKey).accepted).toBe(0)
-  expect(getNeteaseListenLedgerTotals(accountId, monthStart, dayEnd, 'total').accepted).toBe(0)
+  expect(getNeteaseListenLedgerTotals(accountId, dayStart, dayEnd, dayKey).accepted).toBe(120)
+  expect(getNeteaseListenLedgerTotals(accountId, monthStart, dayEnd, periodKey).accepted).toBe(120)
+  expect(getNeteaseListenLedgerTotals(accountId, monthStart, dayEnd, 'total').accepted).toBe(120)
 })
 
 test('repairs legacy month-confirmed ledger entries without creating new confirmation', () => {
@@ -236,9 +246,7 @@ test('repairs legacy month-confirmed ledger entries without creating new confirm
   })
   markNeteaseListenEntryAccepted(entry.id)
   neteaseListenEntries.value = neteaseListenEntries.value.map((item) =>
-    item.id === entry.id
-      ? { ...item, confirmedByPeriod: { 'month:2026-10': 90 } }
-      : item
+    item.id === entry.id ? { ...item, confirmedByPeriod: { 'month:2026-10': 90 } } : item
   )
 
   reconcileNeteaseListenReport({
@@ -311,7 +319,8 @@ test('includes daily report context for each unverified day without exposing acc
   start.setHours(0, 0, 0, 0)
   const dateKey = localDateKey(start)
   const rangeStart = start.getTime()
-  const rangeEnd = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1).getTime() - 1
+  const rangeEnd =
+    new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1).getTime() - 1
 
   reconcileNeteaseListenReport({
     accountId,
@@ -644,7 +653,7 @@ test('isolates accounts and date ranges while preserving retry state', () => {
   })
   expect(
     getNeteaseListenLedgerTotals('account-a', dayTwoStart, dayTwoEnd, 'week:2026-09-21').accepted
-  ).toBe(0)
+  ).toBe(60)
   expect(
     getNeteaseListenLedgerTotals('account-a', dayTwoStart, dayTwoEnd, 'month:2026-09').accepted
   ).toBe(60)
@@ -842,9 +851,9 @@ test('global total report growth is not evidence of song-level remote credit', (
 
   const stored = neteaseListenEntries.value.find((item) => item.id === entry.id)!
   expect(stored.confirmedByPeriod.total).toBeUndefined()
-  expect(
-    getNeteaseListenLedgerTotals(accountId, dayStart, dayEnd, 'month:2026-10').accepted
-  ).toBe(120)
+  expect(getNeteaseListenLedgerTotals(accountId, dayStart, dayEnd, 'month:2026-10').accepted).toBe(
+    120
+  )
   expect(getNeteaseHistoricalReplayPreview(accountId, now)).toEqual({ count: 1, seconds: 120 })
 
   // Historical ledgers may already contain invalid per-segment 'total' credits.
@@ -860,7 +869,10 @@ test('global total report growth is not evidence of song-level remote credit', (
 })
 
 test('historical replay UI requires extra consent for ambiguous total-only history', () => {
-  const source = readFileSync(resolve(process.cwd(), 'src/renderer/views/MusicInsightsStable.vue'), 'utf8')
+  const source = readFileSync(
+    resolve(process.cwd(), 'src/renderer/views/MusicInsightsStable.vue'),
+    'utf8'
+  )
   expect(source).toContain('historicalReplayAggregateWarning')
   expect(source).toContain('aggregateOnly > 0')
   expect(source).toContain('@click="replayHistoricalAccepted"')
@@ -926,8 +938,7 @@ test('merges the disk mirror with local entries without losing either or replayi
   const sent: any[] = []
   ;(globalThis as any).window = {
     mainApi: {
-      invoke: async (channel: string) =>
-        channel === 'get-listen-ledger-backup' ? backup : null,
+      invoke: async (channel: string) => (channel === 'get-listen-ledger-backup' ? backup : null),
       send: (channel: string, payload: unknown) => sent.push({ channel, payload })
     }
   }
@@ -1056,7 +1067,6 @@ test('resumed playback never mutates a partially attempted PLV/PLD upload', () =
   expect(subsequent.params.segmentId).toBe(extra[0].id)
 })
 
-
 test('a paused 10-second draft near midnight is NOT a pending upload, even after rollover', () => {
   const lastNight = new Date(2026, 9, 14, 23, 59, 30).getTime()
   const midnight = new Date(2026, 9, 15, 0, 0, 0).getTime()
@@ -1137,17 +1147,25 @@ test('dismissing a month discrepancy retains safe high-water reconciliation', ()
   const rangeEnd = new Date(2026, 11, 31, 23, 59, 59, 999).getTime()
   const observe = (remoteSeconds: number) =>
     reconcileNeteaseListenReport({
-      accountId, periodKey, rangeStart, rangeEnd, remoteSeconds
+      accountId,
+      periodKey,
+      rangeStart,
+      rangeEnd,
+      remoteSeconds
     })
 
   observe(900)
   observe(700)
   expect(getNeteaseListenReportStatus(accountId, periodKey)).toMatchObject({
-    highWaterSeconds: 900, regressionSeconds: 200, regressionDismissed: false
+    highWaterSeconds: 900,
+    regressionSeconds: 200,
+    regressionDismissed: false
   })
   expect(dismissNeteaseListenReportRegression(accountId, periodKey)).toBe(true)
   expect(getNeteaseListenReportStatus(accountId, periodKey)).toMatchObject({
-    highWaterSeconds: 900, regressionSeconds: 200, regressionDismissed: true
+    highWaterSeconds: 900,
+    regressionSeconds: 200,
+    regressionDismissed: true
   })
   // A rebound to 900 is not new upload evidence.
   observe(900)
@@ -1156,7 +1174,9 @@ test('dismissing a month discrepancy retains safe high-water reconciliation', ()
   observe(1000)
   observe(800)
   expect(getNeteaseListenReportStatus(accountId, periodKey)).toMatchObject({
-    highWaterSeconds: 1000, regressionSeconds: 200, regressionDismissed: false
+    highWaterSeconds: 1000,
+    regressionSeconds: 200,
+    regressionDismissed: false
   })
 })
 
@@ -1167,7 +1187,11 @@ test('tracks distinct monthly readings without treating identical polling as pro
   const rangeEnd = new Date(2027, 0, 31, 23, 59, 59, 999).getTime()
   const observe = (remoteSeconds: number) =>
     reconcileNeteaseListenReport({
-      accountId, periodKey, rangeStart, rangeEnd, remoteSeconds
+      accountId,
+      periodKey,
+      rangeStart,
+      rangeEnd,
+      remoteSeconds
     })
 
   observe(10_000)
@@ -1215,4 +1239,284 @@ test('tracks distinct monthly readings without treating identical polling as pro
   // Invalid backend readings must not update either the high-water mark or trend.
   observe(Number.NaN)
   expect(getNeteaseListenReportStatus(accountId, periodKey).latestReportedSeconds).toBe(4_720)
+})
+
+const dailyBatchHarness = (accountId: string, dateKey = '2026-11-30') => {
+  const [year, month, day] = dateKey.split('-').map(Number)
+  const start = new Date(year, month - 1, day).getTime()
+  const end = new Date(year, month - 1, day + 1).getTime() - 1
+  const key = `today:${dateKey}`
+  let sequence = 0
+  return {
+    start,
+    end,
+    key,
+    observe: (remoteSeconds: number, requestedAt?: number) =>
+      reconcileNeteaseListenReport({
+        accountId,
+        periodKey: key,
+        rangeStart: start,
+        rangeEnd: end,
+        remoteSeconds,
+        requestedAt
+      }),
+    add: (seconds: number) => {
+      const [entry] = recordNeteaseListenSegment({
+        accountId,
+        sessionId: `${accountId}-${++sequence}`,
+        startedAt: start + sequence * 600_000,
+        endedAt: start + sequence * 600_000 + seconds * 1000,
+        seconds,
+        params
+      })
+      markNeteaseListenEntryAccepted(entry.id)
+      return entry.id
+    },
+    totals: () => getNeteaseListenLedgerTotals(accountId, start, end, key),
+    unconfirmed: (id: string) => {
+      const entry = neteaseListenEntries.value.find((entry) => entry.id === id)!
+      return entry.seconds - (entry.confirmedByPeriod[key] || 0)
+    }
+  }
+}
+
+test('new songs match their own baseline without spending growth on same-day legacy receipts', () => {
+  const account = 'no-new-song-pays-old'
+  const day = dailyBatchHarness(account)
+  const old = day.add(887)
+  day.observe(2640)
+  const fresh = day.add(120)
+  day.observe(2760)
+  expect(day.unconfirmed(fresh)).toBe(0)
+  expect(day.unconfirmed(old)).toBe(887)
+  const next = day.add(240)
+  day.observe(3000)
+  expect(day.unconfirmed(next)).toBe(0)
+  expect(day.unconfirmed(old)).toBe(887)
+  expect(getNeteaseUnmatchedListenSeconds(account, day.start, day.end, day.key)).toBe(887)
+})
+
+test('matches a daily batch all at once and never partially drains the oldest song', () => {
+  const day = dailyBatchHarness('whole-batch-only')
+  day.observe(600)
+  const a = day.add(120),
+    b = day.add(180)
+  day.observe(720)
+  expect([day.unconfirmed(a), day.unconfirmed(b)]).toEqual([120, 180])
+  const c = day.add(240)
+  day.observe(960) // Only the NEW song's growth arrived after the partial old report.
+  expect([day.unconfirmed(a), day.unconfirmed(b), day.unconfirmed(c)]).toEqual([120, 180, 240])
+  day.observe(1140)
+  expect(day.totals().accepted).toBe(0)
+})
+
+test('rounding allowance belongs to the whole batch rather than accumulating per song', () => {
+  const day = dailyBatchHarness('batch-rounding-budget')
+  day.observe(0)
+  const ids = Array.from({ length: 5 }, () => day.add(61))
+  day.observe(240)
+  expect(ids.map(day.unconfirmed)).toEqual([61, 61, 61, 61, 61])
+  day.observe(300)
+  expect(ids.map(day.unconfirmed)).toEqual([0, 0, 0, 0, 0])
+})
+
+test('an HTTP snapshot started before a receipt cannot confirm that receipt', () => {
+  const day = dailyBatchHarness('snapshot-cutoff')
+  day.observe(600)
+  const requestedAt = Date.now() - 1
+  const id = day.add(120)
+  day.observe(720, requestedAt)
+  expect(day.unconfirmed(id)).toBe(120)
+  day.observe(720)
+  expect(day.unconfirmed(id)).toBe(0)
+})
+
+test('daily targets remain isolated across midnight and monthly report growth', () => {
+  const yesterday = dailyBatchHarness('batch-midnight', '2026-11-29')
+  const today = dailyBatchHarness('batch-midnight')
+  yesterday.observe(600)
+  const old = yesterday.add(120)
+  today.observe(0)
+  const fresh = today.add(180)
+  today.observe(180)
+  reconcileNeteaseListenReport({
+    accountId: 'batch-midnight',
+    periodKey: 'month:2026-11',
+    rangeStart: yesterday.start,
+    rangeEnd: today.end,
+    remoteSeconds: 5000
+  })
+  reconcileNeteaseListenReport({
+    accountId: 'batch-midnight',
+    periodKey: 'month:2026-11',
+    rangeStart: yesterday.start,
+    rangeEnd: today.end,
+    remoteSeconds: 5300
+  })
+  expect(today.unconfirmed(fresh)).toBe(0)
+  expect(yesterday.unconfirmed(old)).toBe(120)
+  yesterday.observe(720)
+  expect(yesterday.unconfirmed(old)).toBe(0)
+})
+
+test('failed uploads retain their original batch anchor during retry', () => {
+  const accountId = 'retry-batch-anchor',
+    day = dailyBatchHarness(accountId)
+  day.observe(600)
+  const [entry] = recordNeteaseListenSegment({
+    accountId,
+    sessionId: 'failed',
+    startedAt: day.start + 1000,
+    endedAt: day.start + 121000,
+    seconds: 120,
+    params
+  })
+  claimPendingNeteaseListenEntries({ accountId, force: true })
+  prepareNeteaseListenReportBatch([entry.id])
+  const anchor = neteaseListenEntries.value[0].reportWindowId
+  markNeteaseListenEntryFailed(entry.id, 'transport failed')
+  day.observe(660)
+  prepareNeteaseListenReportBatch([entry.id])
+  expect(neteaseListenEntries.value[0].reportWindowId).toBe(anchor)
+  markNeteaseListenEntryAccepted(entry.id)
+  day.observe(720)
+  expect(day.totals().accepted).toBe(0)
+})
+
+test('clearing history leaves future uploads free to use a new pre-upload baseline', () => {
+  const accountId = 'cleared-batch',
+    day = dailyBatchHarness(accountId)
+  day.observe(600)
+  day.add(120)
+  clearAcceptedNeteaseListenEntries({
+    accountId,
+    rangeStart: day.start,
+    rangeEnd: day.end,
+    periodKey: day.key
+  })
+  day.observe(720)
+  const fresh = day.add(180)
+  day.observe(900)
+  expect(day.unconfirmed(fresh)).toBe(0)
+})
+
+test('a regressed daily reading and its rebound cannot confirm a new song', () => {
+  const day = dailyBatchHarness('daily-rebound-is-not-credit')
+  day.observe(1000)
+  day.add(120)
+  day.observe(1120)
+  day.observe(1000)
+  const fresh = day.add(120)
+  day.observe(1120)
+  expect(day.unconfirmed(fresh)).toBe(120)
+  day.observe(1240)
+  expect(day.unconfirmed(fresh)).toBe(0)
+})
+
+test('a fresh baseline is captured before transport and frozen while the upload is in flight', () => {
+  const accountId = 'preflight-baseline',
+    day = dailyBatchHarness(accountId)
+  day.observe(600)
+  const [entry] = recordNeteaseListenSegment({
+    accountId,
+    sessionId: 'preflight',
+    startedAt: day.start + 1000,
+    endedAt: day.start + 121000,
+    seconds: 120,
+    params
+  })
+  claimPendingNeteaseListenEntries({ accountId, force: true })
+  day.observe(660) // A fresh read before the first upload supersedes the old baseline.
+  prepareNeteaseListenReportBatch([entry.id])
+  expect(neteaseListenEntries.value[0].reportAttemptedAt).toBeGreaterThan(0)
+  day.observe(780) // Upload is still in flight: this must not become a new baseline.
+  markNeteaseListenEntryAccepted(entry.id)
+  day.observe(780)
+  expect(day.totals().accepted).toBe(0)
+})
+
+test('the first daily snapshot can reconcile uploads it already contains without another song', () => {
+  const day = dailyBatchHarness('initial-report-prefix-repair')
+  const ids = [day.add(300), day.add(603)]
+  day.observe(900)
+  expect(ids.map(day.unconfirmed)).toEqual([0, 0])
+  expect(day.totals().accepted).toBe(0)
+})
+
+test('dated accounting separates the 887-second FIFO remainder from the 87-second total difference', () => {
+  const account = 'dated-887-source',
+    day = dailyBatchHarness(account)
+  const accounted = day.add(1840),
+    old = day.add(887)
+  neteaseListenEntries.value = neteaseListenEntries.value.map((entry) =>
+    entry.id === accounted ? { ...entry, confirmedByPeriod: { [day.key]: 1840 } } : entry
+  )
+  day.observe(2640)
+  const audit = () => getNeteaseListenDayAudits(account, day.start, day.end)[0]
+  expect(audit()).toMatchObject({
+    acceptedSeconds: 2727,
+    reportedSeconds: 2640,
+    differenceSeconds: 87,
+    unverifiedSeconds: 887,
+    withoutBaselineSeconds: 887,
+    reason: 'baselineMissing'
+  })
+  expect(day.unconfirmed(old)).toBe(887)
+  const first = day.add(120)
+  day.observe(2760)
+  expect(day.unconfirmed(first)).toBe(0)
+  expect(audit().differenceSeconds).toBe(87)
+  expect(day.unconfirmed(old)).toBe(887)
+  const second = day.add(240)
+  day.observe(3000)
+  expect(day.unconfirmed(second)).toBe(0)
+  expect(audit().differenceSeconds).toBe(87)
+  expect(day.unconfirmed(old)).toBe(887)
+  // A later corrected snapshot, with NO new upload, aligns the entire dated total.
+  day.observe(3060)
+  expect(day.unconfirmed(old)).toBe(0)
+  expect(audit()).toMatchObject({ differenceSeconds: 27, unverifiedSeconds: 0, reason: 'matched' })
+})
+
+test('an incomplete transport prevents an apparent whole-day total from confirming older uploads', () => {
+  const accountId = 'unfinished-transport-day',
+    day = dailyBatchHarness(accountId)
+  day.observe(0)
+  const first = day.add(300)
+  const [pending] = recordNeteaseListenSegment({
+    accountId,
+    sessionId: 'pending-partial',
+    startedAt: day.start + 1,
+    endedAt: day.start + 120001,
+    seconds: 120,
+    params
+  })
+  claimPendingNeteaseListenEntries({ accountId, force: true })
+  prepareNeteaseListenReportBatch([pending.id])
+  markNeteaseListenEntryFailed(pending.id, 'partial acknowledgement')
+  day.observe(300)
+  expect(day.unconfirmed(first)).toBe(300)
+  markNeteaseListenEntryAccepted(pending.id)
+  day.observe(420)
+  expect(day.totals().accepted).toBe(0)
+})
+
+test('day audit scopes account and date, and distinguishes a missing report from zero', () => {
+  const a = dailyBatchHarness('date-audit-account-a'),
+    b = dailyBatchHarness('date-audit-account-b')
+  a.add(120)
+  b.add(240)
+  expect(getNeteaseListenDayAudits('date-audit-account-a', a.start, a.end)[0]).toMatchObject({
+    acceptedSeconds: 120,
+    receiptEntries: 1,
+    reportedSeconds: null,
+    differenceSeconds: null,
+    reason: 'missingReport'
+  })
+  a.observe(0)
+  expect(getNeteaseListenDayAudits('date-audit-account-a', a.start, a.end)[0]).toMatchObject({
+    acceptedSeconds: 120,
+    reportedSeconds: 0,
+    differenceSeconds: 120
+  })
 })

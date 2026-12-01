@@ -94,3 +94,59 @@ test('a malformed browser checkpoint is preserved and surfaced instead of overwr
   expect(storage.getItem(KEY)).toBe(original)
   expect(storage.getItem(`${KEY}:checkpoint-v1`)).toBe('malformed checkpoint')
 })
+
+test('legacy history and pre-upload batch targets survive a real ledger checkpoint restart', () => {
+  const storage = makeStorage(),
+    first = boot(storage)
+  const start = new Date(2026, 10, 30).getTime(),
+    end = new Date(2026, 11, 1).getTime() - 1
+  const add = (ledger: any, sessionId: string, seconds: number) => {
+    const [entry] = ledger.recordNeteaseListenSegment({
+      accountId: 'fixture',
+      sessionId,
+      startedAt: start + 1000,
+      endedAt: start + 1000 + seconds * 1000,
+      seconds,
+      params: { id: 123, sourceid: 1, total: 900 }
+    })
+    ledger.markNeteaseListenEntryAccepted(entry.id)
+    return entry.id
+  }
+  const oldId = add(first, 'legacy', 887)
+  const observe = (ledger: any, remoteSeconds: number) =>
+    ledger.reconcileNeteaseListenReport({
+      accountId: 'fixture',
+      periodKey: 'today:2026-11-30',
+      rangeStart: start,
+      rangeEnd: end,
+      remoteSeconds
+    })
+  observe(first, 2640)
+  const freshId = add(first, 'new', 120)
+  const freshWindow = first.neteaseListenEntries.value.find(
+    (e: any) => e.id === freshId
+  ).reportWindowId
+  expect(freshWindow).toBeTruthy()
+  const reopened = boot(storage)
+  observe(reopened, 2760)
+  expect(
+    reopened.neteaseListenEntries.value.find((e: any) => e.id === oldId).confirmedByPeriod
+  ).toEqual({})
+  expect(reopened.neteaseListenEntries.value.find((e: any) => e.id === freshId)).toMatchObject({
+    reportWindowId: freshWindow,
+    confirmedByPeriod: { 'today:2026-11-30': 120 }
+  })
+  expect(reopened.getNeteaseUnmatchedListenSeconds('fixture', start, end, 'today:2026-11-30')).toBe(
+    887
+  )
+  const next = add(reopened, 'next', 180)
+  observe(reopened, 2940)
+  expect(
+    reopened.neteaseListenEntries.value.find((e: any) => e.id === next).confirmedByPeriod[
+      'today:2026-11-30'
+    ]
+  ).toBe(180)
+  expect(reopened.getNeteaseUnmatchedListenSeconds('fixture', start, end, 'today:2026-11-30')).toBe(
+    887
+  )
+})

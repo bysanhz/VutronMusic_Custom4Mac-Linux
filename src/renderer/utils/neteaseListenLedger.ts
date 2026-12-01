@@ -13,6 +13,9 @@ export type NeteaseListenEntry = {
   endedAt: number
   seconds: number
   confirmedByPeriod: Record<string, number>
+  /** A pre-upload DAILY report window. Missing on historical/unanchored receipts. */
+  reportWindowId?: string
+  reportAttemptedAt?: number
   /** @deprecated 兼容 v3 早期账本；新代码按报表周期分别确认。 */
   confirmedSeconds: number
   status: NeteaseListenEntryStatus
@@ -41,10 +44,37 @@ type ReportObservation = {
   /** Most recent DIFFERENT valid reading, not the previous polling response. */
   previousSeconds?: number
   previousObservedAt?: number
+  /** Local receipts present at the daily HTTP snapshot boundary. */
+  localAcceptedSeconds?: number
+  localUnverifiedSeconds?: number
+  requestedAt?: number
+}
+
+type DailyReportWindow = {
+  id: string
+  baselineSeconds: number
+  observedAt: number
+}
+
+const sanitizeDailyReportWindows = (value: unknown): Record<string, DailyReportWindow> => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      ([, window]) =>
+        window &&
+        typeof window.id === 'string' &&
+        window.id &&
+        Number.isFinite(window.baselineSeconds) &&
+        window.baselineSeconds >= 0 &&
+        Number.isFinite(window.observedAt) &&
+        window.observedAt > 0
+    )
+  )
 }
 
 type LedgerState = {
   entries: NeteaseListenEntry[]
+  dailyReportWindows: Record<string, DailyReportWindow>
   remoteBaselines: Record<string, number>
   remoteObservations: Record<string, ReportObservation>
   /** Report-high-water marks through which the user has dismissed the warning. */
@@ -137,6 +167,11 @@ const sanitizeEntry = (value: any): NeteaseListenEntry | null => {
     seconds,
     confirmedByPeriod,
     confirmedSeconds,
+    reportWindowId: typeof value.reportWindowId === 'string' ? value.reportWindowId : undefined,
+    reportAttemptedAt:
+      Number.isFinite(value.reportAttemptedAt) && value.reportAttemptedAt > 0
+        ? value.reportAttemptedAt
+        : undefined,
     status,
     params: {
       ...value.params,
@@ -167,6 +202,7 @@ const readState = (): LedgerState => {
   if (!canReadLocalStorage())
     return {
       entries: [],
+      dailyReportWindows: {},
       remoteBaselines: {},
       remoteObservations: {},
       dismissedReportBaselines: {}
@@ -177,6 +213,7 @@ const readState = (): LedgerState => {
       entries: Array.isArray(stored.entries)
         ? stored.entries.map(sanitizeEntry).filter(Boolean)
         : [],
+      dailyReportWindows: sanitizeDailyReportWindows(stored.dailyReportWindows),
       remoteBaselines:
         stored.remoteBaselines && typeof stored.remoteBaselines === 'object'
           ? stored.remoteBaselines
@@ -192,7 +229,13 @@ const readState = (): LedgerState => {
     } as LedgerState
   } catch {
     localStorageCorrupted = true
-    return { entries: [], remoteBaselines: {}, remoteObservations: {}, dismissedReportBaselines: {} }
+    return {
+      entries: [],
+      dailyReportWindows: {},
+      remoteBaselines: {},
+      remoteObservations: {},
+      dismissedReportBaselines: {}
+    }
   }
 }
 
@@ -208,6 +251,8 @@ export const provisionalNeteaseListen = ref({
   eligible: false
 })
 
+let dailyReportWindows = state.dailyReportWindows
+const dailyAuditRevision = ref(0)
 let remoteBaselines = state.remoteBaselines
 let remoteObservations = state.remoteObservations
 let dismissedReportBaselines = state.dismissedReportBaselines
@@ -229,6 +274,7 @@ export const flushNeteaseListenLedger = (force = false): void => {
   neteaseListenEntries.value = pruneEntries(neteaseListenEntries.value)
   const snapshot: LedgerState = {
     entries: neteaseListenEntries.value,
+    dailyReportWindows,
     remoteBaselines,
     remoteObservations,
     dismissedReportBaselines
@@ -282,11 +328,7 @@ export const flushNeteaseListenLedger = (force = false): void => {
  */
 export const recoverNeteaseListenLedgerBackup = async (): Promise<void> => {
   if (backupReady) return
-  if (
-    !backupStatusListenerInstalled &&
-    typeof window !== 'undefined' &&
-    window.mainApi?.on
-  ) {
+  if (!backupStatusListenerInstalled && typeof window !== 'undefined' && window.mainApi?.on) {
     window.mainApi.on('listen-ledger-backup-status', (_event, response: { ok?: boolean }) => {
       if (response?.ok === true) {
         lastBackupAcknowledgedAt = Date.now()
@@ -314,6 +356,13 @@ export const recoverNeteaseListenLedgerBackup = async (): Promise<void> => {
         }
       }
       neteaseListenEntries.value = [...merged.values()]
+      for (const [key, window] of Object.entries(
+        sanitizeDailyReportWindows(backup.dailyReportWindows)
+      )) {
+        if (!dailyReportWindows[key] || window.observedAt > dailyReportWindows[key].observedAt) {
+          dailyReportWindows[key] = window
+        }
+      }
       if (backup.remoteBaselines && typeof backup.remoteBaselines === 'object') {
         const restored = backup.remoteBaselines as Record<string, number>
         for (const [key, value] of Object.entries(restored)) {
@@ -339,7 +388,9 @@ export const recoverNeteaseListenLedgerBackup = async (): Promise<void> => {
         }
       }
       if (backup.dismissedReportBaselines && typeof backup.dismissedReportBaselines === 'object') {
-        for (const [key, value] of Object.entries(backup.dismissedReportBaselines as Record<string, number>)) {
+        for (const [key, value] of Object.entries(
+          backup.dismissedReportBaselines as Record<string, number>
+        )) {
           const acknowledged = Number(value)
           if (!Number.isFinite(acknowledged) || acknowledged < 0) continue
           dismissedReportBaselines[key] = Math.max(
@@ -519,6 +570,7 @@ export const recordNeteaseListenSegment = (input: RecordSegmentInput): NeteaseLi
         seconds: slice.seconds,
         confirmedByPeriod: {},
         confirmedSeconds: 0,
+        reportWindowId: dailyReportWindows[`${accountId}:today:${dateKey}`]?.id,
         status: 'pending',
         params: {
           ...slice.params,
@@ -541,6 +593,55 @@ export const recordNeteaseListenSegment = (input: RecordSegmentInput): NeteaseLi
   flushNeteaseListenLedger(true)
   return recorded
 }
+
+export const hasNeteaseDailyReportWindow = (accountId: unknown, dateKey: string): boolean =>
+  Boolean(dailyReportWindows[`${normalizeAccountId(accountId)}:today:${dateKey}`])
+
+/** Attach a baseline BEFORE the first transport attempt, never on a receipt/retry. */
+export const prepareNeteaseListenReportBatch = (entryIds: string[]): void => {
+  const selected = new Set(entryIds)
+  let changed = false
+  neteaseListenEntries.value = neteaseListenEntries.value.map((entry) => {
+    if (
+      !selected.has(entry.id) ||
+      entry.status === 'accepted' ||
+      entry.attempts > 0 ||
+      entry.reportAttemptedAt ||
+      entry.uploadEvidence ||
+      entry.manualReplayCount
+    )
+      return entry
+    const window = dailyReportWindows[`${entry.accountId}:today:${entry.dateKey}`]
+    changed = true
+    return {
+      ...entry,
+      reportWindowId: window?.id,
+      reportAttemptedAt: Date.now(),
+      updatedAt: Date.now()
+    }
+  })
+  if (changed) flushNeteaseListenLedger(true)
+}
+
+/** Historical receipts without a pre-upload window must not consume new report growth. */
+export const getNeteaseUnmatchedListenSeconds = (
+  accountId: unknown,
+  start: number,
+  end: number,
+  periodKey: string
+): number =>
+  neteaseListenEntries.value.reduce(
+    (total, entry) =>
+      entry.accountId === normalizeAccountId(accountId) &&
+      entry.status === 'accepted' &&
+      (!entry.reportWindowId ||
+        dailyReportWindows[`${entry.accountId}:today:${entry.dateKey}`]?.id !==
+          entry.reportWindowId) &&
+      overlapsRange(entry, start, end)
+        ? total + Math.max(0, entry.seconds - (Number(entry.confirmedByPeriod[periodKey]) || 0))
+        : total,
+    0
+  )
 
 export const claimPendingNeteaseListenEntries = (options: {
   accountId: unknown
@@ -626,7 +727,10 @@ export const clearAcceptedNeteaseListenEntries = (options: {
       entry.status === 'accepted' &&
       overlapsRange(entry, options.rangeStart, options.rangeEnd) &&
       entry.seconds > (Number(entry.confirmedByPeriod?.[options.periodKey]) || 0)
-    if (selected) cleared += 1
+    if (selected) {
+      cleared += 1
+      delete dailyReportWindows[`${entry.accountId}:today:${entry.dateKey}`]
+    }
     return !selected
   })
   if (cleared > 0) flushNeteaseListenLedger(true)
@@ -670,7 +774,8 @@ export const getNeteaseHistoricalReplayPreview = (accountId: unknown, now = Date
     seconds: Math.round(
       entries.reduce((sum, entry) => {
         const dayConfirmed = Number(entry.confirmedByPeriod?.[`today:${entry.dateKey}`]) || 0
-        const monthConfirmed = Number(entry.confirmedByPeriod?.[`month:${entry.dateKey.slice(0, 7)}`]) || 0
+        const monthConfirmed =
+          Number(entry.confirmedByPeriod?.[`month:${entry.dateKey.slice(0, 7)}`]) || 0
         return sum + Math.max(0, entry.seconds - Math.max(dayConfirmed, monthConfirmed))
       }, 0)
     )
@@ -682,10 +787,7 @@ export const getNeteaseHistoricalReplayPreview = (accountId: unknown, now = Date
  * replay. The UI's month waiting total and replay eligibility have deliberately
  * different rules; expose that distinction without any song/account identifiers.
  */
-export const getNeteaseHistoricalReplayDiagnostics = (
-  accountId: unknown,
-  now = Date.now()
-) => {
+export const getNeteaseHistoricalReplayDiagnostics = (accountId: unknown, now = Date.now()) => {
   const normalized = normalizeAccountId(accountId)
   const today = localDateKey(now)
   const month = today.slice(0, 7)
@@ -750,10 +852,7 @@ export const getNeteaseHistoricalReplayDiagnostics = (
  * persisted receipt does not short-circuit the real upload. Persist BEFORE
  * networking. Normal pending retry will re-use this same token after failures.
  */
-export const stageNeteaseHistoricalReplay = (
-  accountId: unknown,
-  now = Date.now()
-): string[] => {
+export const stageNeteaseHistoricalReplay = (accountId: unknown, now = Date.now()): string[] => {
   const candidates = replayableAcceptedEntries(accountId, now)
   if (!candidates.length) return []
   const candidateIds = new Set(candidates.map((entry) => entry.id))
@@ -763,6 +862,8 @@ export const stageNeteaseHistoricalReplay = (
       ...entry,
       status: 'pending' as const,
       manualReplayCount: 1,
+      reportWindowId: undefined,
+      reportAttemptedAt: undefined,
       params: { ...entry.params, segmentId: `replay:${entry.id}:${createId()}` },
       acceptedAt: undefined,
       attempts: 0,
@@ -831,68 +932,129 @@ export const reconcileNeteaseListenReport = (options: {
   remoteSeconds?: number
   /** Only set for a day that has ended in the local time zone. */
   finalizedDay?: boolean
+  /** Start of the HTTP snapshot request; late receipts cannot match an older response. */
+  requestedAt?: number
 }): void => {
   const remoteSeconds = Number(options.remoteSeconds)
   if (!Number.isFinite(remoteSeconds) || remoteSeconds < 0) return
   const accountId = normalizeAccountId(options.accountId)
   const baselineKey = `${accountId}:${options.periodKey}`
   const previous = Number(remoteBaselines[baselineKey])
-  // listen/total spans every device and day. Its growth cannot be assigned to
-  // arbitrary local segments. Keep the report high-water mark for diagnostics
-  // but only day/month period reports may contribute per-entry credit.
-  let growth =
-    options.periodKey === 'total'
-      ? 0
-      : Number.isFinite(previous)
-        ? Math.max(0, remoteSeconds - previous)
-        : 0
+  // Aggregate increases have no per-upload identity. Never spend them FIFO on
+  // old receipts. Only a complete daily batch can match its own pre-upload target.
   const entries = [...neteaseListenEntries.value]
   let changed = false
-
-  if (growth > 0) {
-    for (let index = 0; index < entries.length && growth > 0; index += 1) {
-      const entry = entries[index]
-      if (
-        entry.accountId !== accountId ||
-        entry.status !== 'accepted' ||
-        !overlapsRange(entry, options.rangeStart, options.rangeEnd)
-      ) {
-        continue
+  let windowChanged = false
+  const snapshotAt = options.requestedAt ?? Date.now()
+  const dateKey = options.periodKey.startsWith('today:') ? options.periodKey.slice(6) : ''
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+    const window = dailyReportWindows[baselineKey]
+    const members = window
+      ? entries.filter(
+          (entry) =>
+            entry.accountId === accountId &&
+            entry.dateKey === dateKey &&
+            entry.reportWindowId === window.id
+        )
+      : []
+    const accepted = members.filter((entry) => entry.status === 'accepted')
+    const seconds = accepted.reduce((total, entry) => total + entry.seconds, 0)
+    const freshReading = !Number.isFinite(previous) || remoteSeconds >= previous
+    const ready =
+      window &&
+      freshReading &&
+      snapshotAt >= window.observedAt &&
+      accepted.length > 0 &&
+      accepted.length === members.length &&
+      accepted.every((entry) => (entry.acceptedAt || entry.updatedAt) <= snapshotAt)
+    // One minute of rounding allowance for the WHOLE batch, never per song.
+    const matches =
+      ready &&
+      remoteSeconds > window.baselineSeconds &&
+      Math.abs(remoteSeconds - (window.baselineSeconds + seconds)) < 60
+    if (matches) {
+      const ids = new Set(accepted.map((entry) => entry.id))
+      for (let index = 0; index < entries.length; index++) {
+        const entry = entries[index]
+        if (
+          !ids.has(entry.id) ||
+          (Number(entry.confirmedByPeriod[options.periodKey]) || 0) >= entry.seconds
+        )
+          continue
+        entries[index] = {
+          ...entry,
+          confirmedByPeriod: { ...entry.confirmedByPeriod, [options.periodKey]: entry.seconds },
+          updatedAt: Date.now()
+        }
+        changed = true
       }
-      const periodConfirmed = Number(entry.confirmedByPeriod?.[options.periodKey]) || 0
-      const remaining = Math.max(0, entry.seconds - periodConfirmed)
-      if (remaining <= 0) continue
-      const confirmed = Math.min(remaining, growth)
-      const nextConfirmed = periodConfirmed + confirmed
-      growth -= confirmed
-      entries[index] = {
-        ...entry,
-        // 报表只有分钟精度；同一条记录只剩不足一分钟时，保留原始秒数但结束 UI 补偿。
-        confirmedByPeriod: {
-          ...entry.confirmedByPeriod,
-          [options.periodKey]:
-            remaining - confirmed < 60 && confirmed > 0 ? entry.seconds : nextConfirmed
-        },
-        updatedAt: Date.now()
+    }
+    // Reserved drafts may refresh their baseline before networking starts. Once
+    // a transport attempt starts, that baseline is immutable across retries.
+    if (
+      window &&
+      freshReading &&
+      snapshotAt >= window.observedAt &&
+      members.length > 0 &&
+      members.every(
+        (entry) => entry.status !== 'accepted' && !entry.reportAttemptedAt && entry.attempts === 0
+      ) &&
+      window.baselineSeconds !== remoteSeconds
+    ) {
+      dailyReportWindows = {
+        ...dailyReportWindows,
+        [baselineKey]: { ...window, baselineSeconds: remoteSeconds, observedAt: snapshotAt }
       }
-      changed = true
+      windowChanged = true
+    }
+    const settled = members.every(
+      (entry) =>
+        entry.status === 'accepted' &&
+        (matches || (Number(entry.confirmedByPeriod[options.periodKey]) || 0) >= entry.seconds)
+    )
+    if (
+      freshReading &&
+      (!window ||
+        (snapshotAt >= window.observedAt &&
+          settled &&
+          (members.length > 0 || window.baselineSeconds !== remoteSeconds)))
+    ) {
+      dailyReportWindows = {
+        ...dailyReportWindows,
+        [baselineKey]: { id: createId(), baselineSeconds: remoteSeconds, observedAt: snapshotAt }
+      }
+      windowChanged = true
     }
   }
 
   const dayKey = options.periodKey.startsWith('today:') ? options.periodKey.slice(6) : ''
-  if (options.finalizedDay && /^\d{4}-\d{2}-\d{2}$/.test(dayKey) && remoteSeconds > 0) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dayKey) && remoteSeconds > 0) {
     const acceptedForDay = entries.filter(
       (entry) =>
         entry.accountId === accountId && entry.status === 'accepted' && entry.dateKey === dayKey
     )
     const acceptedIds = new Set(acceptedForDay.map((entry) => entry.id))
     const localSeconds = acceptedForDay.reduce((total, entry) => total + entry.seconds, 0)
-    // A first successful read may arrive after the uploads and therefore have no usable
-    // growth baseline. For a closed day, a near-equal absolute daily total is additional
-    // evidence that those uploads reached the report. Allow at most two minutes for the
-    // report's minute precision; never infer a match from a substantially different day.
-    const roundingAllowance = Math.min(120, localSeconds * 0.02)
-    if (localSeconds > 0 && Math.abs(remoteSeconds - localSeconds) <= roundingAllowance) {
+    // The first read may ALREADY include the day's uploads. Compare the full
+    // dated total, including today, instead of waiting for future-song growth.
+    // The rounding budget is applied once to the whole day, never per entry.
+    const roundingAllowance = options.finalizedDay ? Math.min(120, localSeconds * 0.02) : 60
+    const hasUnsettledTransport = entries.some(
+      (entry) =>
+        entry.accountId === accountId &&
+        entry.dateKey === dayKey &&
+        entry.status !== 'accepted' &&
+        (entry.reportAttemptedAt || entry.attempts > 0)
+    )
+    if (
+      localSeconds > 0 &&
+      !hasUnsettledTransport &&
+      (!Number.isFinite(previous) || remoteSeconds >= previous) &&
+      acceptedForDay.every((entry) => (entry.acceptedAt || entry.updatedAt) <= snapshotAt) &&
+      (options.finalizedDay
+        ? Math.abs(remoteSeconds - localSeconds) <= roundingAllowance
+        : Math.abs(remoteSeconds - localSeconds) < roundingAllowance)
+    ) {
       for (let index = 0; index < entries.length; index += 1) {
         const entry = entries[index]
         if (!acceptedIds.has(entry.id)) continue
@@ -907,14 +1069,9 @@ export const reconcileNeteaseListenReport = (options: {
     }
   }
 
-  // The day and month cards describe the same uploaded segments. Previously,
-  // confirmation flowed only day -> month. If the month report advanced while
-  // durationDetails for today remained stale, an accepted segment would stay
-  // amber forever in the UI despite a month-period confirmation.
-  //
-  // Only propagate evidence for the same segment between its OWN day and month
-  // (and the total view); never use an unrelated aggregate or a receipt alone
-  // to mark an upload confirmed. This also repairs older persisted ledgers.
+  // Mirror a daily batch match into that segment's own month/total views.
+  // Preserve existing confirmations from legacy ledgers, but never create
+  // new per-entry credit from monthly, weekly or lifetime aggregate growth.
   const month = options.periodKey.startsWith('month:')
     ? options.periodKey.slice(6)
     : /^\d{4}-\d{2}-\d{2}$/.test(dayKey)
@@ -958,8 +1115,8 @@ export const reconcileNeteaseListenReport = (options: {
       changed = true
     }
   }
-  // 同一周期内的报表应当单调增长。接口偶发返回 0 或旧缓存时不回退基线，
-  // 否则下一次恢复正常会被误判为一大段“新增远端时长”。
+  // Retain the high-water mark for regression diagnostics. A stale rebound
+  // must never establish a lower pre-upload baseline for a new batch.
   const nextBaseline = Number.isFinite(previous) ? Math.max(previous, remoteSeconds) : remoteSeconds
   if (changed) neteaseListenEntries.value = entries
   if (changed || nextBaseline !== previous) {
@@ -971,8 +1128,30 @@ export const reconcileNeteaseListenReport = (options: {
   const observed = remoteObservations[baselineKey]
   const now = Date.now()
   const readingChanged = !observed || observed.seconds !== remoteSeconds
+  const datedEntries = dayKey
+    ? entries.filter(
+        (entry) =>
+          entry.accountId === accountId &&
+          entry.dateKey === dayKey &&
+          entry.status === 'accepted' &&
+          (entry.acceptedAt || entry.updatedAt) <= snapshotAt
+      )
+    : []
+  const localAcceptedSeconds = dayKey
+    ? datedEntries.reduce((sum, entry) => sum + entry.seconds, 0)
+    : undefined
+  const localUnverifiedSeconds = dayKey
+    ? datedEntries.reduce(
+        (sum, entry) =>
+          sum + Math.max(0, entry.seconds - (entry.confirmedByPeriod[options.periodKey] || 0)),
+        0
+      )
+    : undefined
   const observationChanged =
-    readingChanged || now - observed.observedAt >= 5 * 60_000
+    readingChanged ||
+    now - observed.observedAt >= 5 * 60_000 ||
+    observed.localAcceptedSeconds !== localAcceptedSeconds ||
+    observed.localUnverifiedSeconds !== localUnverifiedSeconds
   if (observationChanged) {
     // Preserve the last *different* reading across identical refreshes and restarts.
     // This reveals whether a smaller discrepancy reflects new monthly report growth.
@@ -982,10 +1161,19 @@ export const reconcileNeteaseListenReport = (options: {
       observed && readingChanged ? observed.observedAt : observed?.previousObservedAt
     remoteObservations = {
       ...remoteObservations,
-      [baselineKey]: { seconds: remoteSeconds, observedAt: now, previousSeconds, previousObservedAt }
+      [baselineKey]: {
+        seconds: remoteSeconds,
+        observedAt: now,
+        previousSeconds,
+        previousObservedAt,
+        localAcceptedSeconds,
+        localUnverifiedSeconds,
+        requestedAt: snapshotAt
+      }
     }
   }
-  if (changed || nextBaseline !== previous || observationChanged) {
+  if (observationChanged) dailyAuditRevision.value++
+  if (changed || windowChanged || nextBaseline !== previous || observationChanged) {
     flushNeteaseListenLedger(true)
   }
 }
@@ -1020,9 +1208,7 @@ export const getNeteaseListenReportStatus = (accountIdValue: unknown, periodKey:
         ? observed?.previousObservedAt || null
         : null,
     latestChangeSeconds:
-      observed && Number.isFinite(latest) && hasPreviousReading
-        ? latest - previousReading
-        : null,
+      observed && Number.isFinite(latest) && hasPreviousReading ? latest - previousReading : null,
     regressionSeconds,
     regressionDismissed:
       regressionSeconds > 0 && Number.isFinite(dismissedThrough) && dismissedThrough >= highWater
@@ -1070,8 +1256,7 @@ export const getNeteaseListenSyncDiagnostics = (accountIdValue: unknown) => {
 
   for (const entry of neteaseListenEntries.value) {
     if (entry.accountId !== accountId || !entry.dateKey.startsWith(month)) continue
-    const periodKey =
-      entry.dateKey === today ? `today:${today}` : `month:${month}`
+    const periodKey = entry.dateKey === today ? `today:${today}` : `month:${month}`
     const confirmed = Number(entry.confirmedByPeriod?.[periodKey]) || 0
     const remaining = Math.max(0, entry.seconds - confirmed)
     if (remaining <= 0) continue
@@ -1110,9 +1295,7 @@ export const getNeteaseListenSyncDiagnostics = (accountIdValue: unknown) => {
         date: dateKey,
         acceptedEntries: day.entries,
         acceptedSeconds: Math.round(day.seconds),
-        oldestAcceptedAgeMinutes: Math.floor(
-          Math.max(0, now - day.oldestAcceptedAt) / 60_000
-        ),
+        oldestAcceptedAgeMinutes: Math.floor(Math.max(0, now - day.oldestAcceptedAt) / 60_000),
         dayReportBaselineSeconds: report.highWaterSeconds,
         dayReportLatestSeconds: report.latestReportedSeconds,
         dayReportRegressionSeconds: report.regressionSeconds,
@@ -1130,6 +1313,14 @@ export const getNeteaseListenSyncDiagnostics = (accountIdValue: unknown) => {
     provisionalSeconds: Math.round(provisional),
     acceptedEntries,
     acceptedSeconds: Math.round(acceptedSeconds),
+    unmatchedHistorySeconds: Math.round(
+      getNeteaseUnmatchedListenSeconds(
+        accountId,
+        new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1).getTime(),
+        now,
+        `month:${month}`
+      )
+    ),
     failedPendingEntries: failedEntries,
     oldestAcceptedAgeMinutes:
       acceptedEntries > 0 ? Math.floor(Math.max(0, now - oldestAcceptedAt) / 60_000) : 0,
@@ -1161,6 +1352,68 @@ export const getNeteaseListenSyncDiagnostics = (accountIdValue: unknown) => {
         entry.uploadEvidence?.pldReceived
     ).length
   }
+}
+
+/** Dated accounting facts; a total difference is not a per-song acknowledgement. */
+export const getNeteaseListenDayAudits = (accountIdValue: unknown, start: number, end: number) => {
+  void dailyAuditRevision.value
+  const accountId = normalizeAccountId(accountIdValue)
+  const grouped = new Map<
+    string,
+    {
+      acceptedSeconds: number
+      pendingSeconds: number
+      unverifiedSeconds: number
+      withoutBaselineSeconds: number
+      receiptEntries: number
+    }
+  >()
+  for (const entry of neteaseListenEntries.value) {
+    if (entry.accountId !== accountId || !overlapsRange(entry, start, end)) continue
+    const row = grouped.get(entry.dateKey) || {
+      acceptedSeconds: 0,
+      pendingSeconds: 0,
+      unverifiedSeconds: 0,
+      withoutBaselineSeconds: 0,
+      receiptEntries: 0
+    }
+    if (entry.status === 'accepted') {
+      const remaining = Math.max(
+        0,
+        entry.seconds - (entry.confirmedByPeriod[`today:${entry.dateKey}`] || 0)
+      )
+      row.acceptedSeconds += entry.seconds
+      row.unverifiedSeconds += remaining
+      row.receiptEntries++
+      if (
+        !entry.reportWindowId ||
+        entry.reportWindowId !== dailyReportWindows[`${accountId}:today:${entry.dateKey}`]?.id
+      )
+        row.withoutBaselineSeconds += remaining
+    } else row.pendingSeconds += entry.seconds
+    grouped.set(entry.dateKey, row)
+  }
+  return [...grouped]
+    .sort(([a], [b]) => b.localeCompare(a))
+    .map(([dateKey, row]) => {
+      const report = remoteObservations[`${accountId}:today:${dateKey}`]
+      const reportedSeconds = report && Number.isFinite(report.seconds) ? report.seconds : null
+      return {
+        dateKey,
+        ...row,
+        reportedSeconds,
+        differenceSeconds: reportedSeconds === null ? null : row.acceptedSeconds - reportedSeconds,
+        reportObservedAt: report?.observedAt || null,
+        reason:
+          reportedSeconds === null
+            ? 'missingReport'
+            : row.unverifiedSeconds <= 0
+              ? 'matched'
+              : row.withoutBaselineSeconds > 0
+                ? 'baselineMissing'
+                : 'batchPending'
+      }
+    })
 }
 
 export const hasPendingNeteaseListenEntries = (accountId: unknown): boolean => {

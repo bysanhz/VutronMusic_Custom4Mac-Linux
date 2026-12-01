@@ -179,16 +179,36 @@
         <div class="sync-status-panel">
           <div class="sync-status-heading">
             <strong class="sync-status-title">{{ t('insights.footprint.syncStatusTitle') }}</strong>
-            <button
-              v-if="accountId !== 'anonymous'"
-              type="button"
-              class="clear-sync-button"
-              :disabled="totalAwaitingSeconds <= 0"
-              :title="totalAwaitingSeconds <= 0 ? t('insights.footprint.clearAcceptedEmpty') : ''"
-              @click="clearAcceptedBacklog"
-            >
-              {{ t('insights.footprint.clearAccepted') }}
-            </button>
+            <div class="sync-status-actions">
+              <button
+                ref="dateAuditTrigger"
+                type="button"
+                class="dated-audit-toggle"
+                aria-haspopup="dialog"
+                :disabled="!canOpenDateAudit"
+                :aria-label="t('insights.footprint.dateAuditTitle')"
+                :title="t('insights.footprint.dateAuditHint')"
+                :aria-expanded="dateAuditExpanded"
+                aria-controls="dated-audit-content"
+                @click="dateAuditExpanded = !dateAuditExpanded"
+              >
+                {{ t('insights.footprint.dateAuditButton') }}
+              </button>
+              <button
+                v-if="accountId !== 'anonymous'"
+                type="button"
+                class="clear-sync-button"
+                :disabled="totalAwaitingSeconds <= 0"
+                :title="
+                  totalAwaitingSeconds <= 0
+                    ? t('insights.footprint.clearAcceptedEmpty')
+                    : t('insights.footprint.clearAcceptedHint')
+                "
+                @click="clearAcceptedBacklog"
+              >
+                {{ t('insights.footprint.clearAccepted') }}
+              </button>
+            </div>
           </div>
           <div class="sync-traffic-light">
             <div class="sync-light-row" :class="{ active: totalUnsubmittedSeconds > 0 }">
@@ -216,10 +236,12 @@
                 <span class="sync-screen-reader-only">{{
                   t('insights.footprint.pendingSubmittedLabel')
                 }}</span>
-                <strong>{{ formatPendingListenDuration(submittedNeteaseListenSeconds) }}</strong>
-                <small v-if="submittedNeteaseListenSeconds > 0">{{
-                  t('insights.footprint.today')
-                }}</small>
+                <strong>{{
+                  unanchoredDayCount > 0
+                    ? t('insights.footprint.dateAuditAwaitingDays', { count: unanchoredDayCount })
+                    : formatPendingListenDuration(submittedNeteaseListenSeconds)
+                }}</strong>
+                <small v-if="unanchoredDayCount > 0">{{ t('insights.footprint.dateAuditSeeBelow') }}</small>
               </div>
             </div>
             <div
@@ -240,7 +262,10 @@
             </div>
           </div>
           <div
-            v-if="monthReportRegressionCheckedAt || monthReportAvailable === false"
+            v-if="
+              monthReportHealth?.state !== 'stale' &&
+              (monthReportRegressionCheckedAt || monthReportAvailable === false)
+            "
             class="sync-report-unavailable"
             role="status"
           >
@@ -254,29 +279,80 @@
             </template>
             <template v-else>{{ monthReportMessage }}</template>
           </div>
-          <details
-            v-if="earlierAcceptedNeteaseListenSeconds > 0"
-            :key="`${accountId}:${monthPeriodKey}`"
-            class="historical-sync-details"
+
+        </div>
+      </div>
+
+      <Teleport to="body">
+        <Transition name="dated-audit-popover">
+          <section
+            v-if="dateAuditExpanded && canOpenDateAudit"
+            ref="dateAuditPanel"
+            class="dated-audit-panel"
+            :style="dateAuditPosition"
+            role="dialog"
+            :aria-label="t('insights.footprint.dateAuditTitle')"
+            tabindex="-1"
           >
-            <summary>
-              <span>{{ t('insights.footprint.historicalAwaiting') }}</span>
-              <strong>{{ formatPendingListenDuration(earlierAcceptedNeteaseListenSeconds) }}</strong>
-            </summary>
-            <div class="historical-sync-content">
-              <p
-                v-if="historicalReplayDiagnostics.awaitingEntries > 0"
-                class="historical-replay-diagnostics"
+            <div id="dated-audit-content" class="dated-audit-content">
+              <header class="dated-audit-header">
+                <div>
+                  <h3>{{ t('insights.footprint.dateAuditTitle') }}</h3>
+                  <p>{{ t('insights.footprint.dateAuditScope') }}</p>
+                </div>
+                <button
+                  type="button"
+                  class="dated-audit-close"
+                  :title="t('insights.footprint.dateAuditClose')"
+                  :aria-label="t('insights.footprint.dateAuditClose')"
+                  @click="closeDateAudit()"
+                >
+                  ×
+                </button>
+              </header>
+              <div
+                v-if="monthReportHealth?.state === 'stale'"
+                class="dated-audit-report-note"
+                role="status"
               >
-                {{ t('insights.footprint.historicalReplayDiagnostics', {
-                  awaiting: historicalReplayDiagnostics.awaitingEntries,
-                  eligible: historicalReplayDiagnostics.eligibleEntries,
-                  credited: historicalReplayDiagnostics.partiallyConfirmedEntries,
-                  aggregate: historicalReplayDiagnostics.aggregateOnlyEntries,
-                  retried: historicalReplayDiagnostics.alreadyReplayedEntries,
-                  recent: historicalReplayDiagnostics.tooRecentEntries
-                }) }}
-              </p>
+                {{ monthReportMessage }}
+              </div>
+              <div v-if="datedAudits.length" class="dated-audit-scroll">
+                <table class="dated-audit-table">
+                  <thead>
+                    <tr>
+                      <th>{{ t('insights.footprint.dateAuditDate') }}</th>
+                      <th>{{ t('insights.footprint.dateAuditLocal') }}</th>
+                      <th>{{ t('insights.footprint.dateAuditRemote') }}</th>
+                      <th>{{ t('insights.footprint.dateAuditDifference') }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <template v-for="row in datedAudits" :key="row.dateKey">
+                      <tr class="dated-audit-values" :data-audit-date="row.dateKey">
+                        <th scope="row">{{ row.dateKey }}</th>
+                        <td>{{ formatPendingListenDuration(row.acceptedSeconds) }}</td>
+                        <td>{{
+                          row.reportedSeconds === null
+                            ? '—'
+                            : formatPendingListenDuration(row.reportedSeconds)
+                        }}</td>
+                        <td>{{ formatDayDifference(row.differenceSeconds) }}</td>
+                      </tr>
+                      <tr class="dated-audit-detail">
+                        <td colspan="4">
+                          <span>{{ t(`insights.footprint.dateAuditReason.${row.reason}`) }}</span>
+                          <small v-if="row.withoutBaselineSeconds > 0">{{
+                            t('insights.footprint.dateAuditLegacyRemainder', {
+                              duration: formatPendingListenDuration(row.withoutBaselineSeconds)
+                            })
+                          }}</small>
+                        </td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
               <button
                 v-if="historicalReplayPreview.count > 0"
                 type="button"
@@ -287,9 +363,9 @@
                 {{ t('insights.footprint.historicalReplayButton', { count: historicalReplayPreview.count }) }}
               </button>
             </div>
-          </details>
-        </div>
-      </div>
+          </section>
+        </Transition>
+      </Teleport>
 
       <div class="metric-grid">
         <div class="metric-card rainbow-metric-card rainbow-metric-today">
@@ -616,6 +692,7 @@ import { useNormalStateStore } from '../store/state'
 import {
   clearAcceptedNeteaseListenEntries,
   getNeteaseListenLedgerTotals,
+  getNeteaseListenDayAudits,
   getNeteaseHistoricalReplayPreview,
   getNeteaseHistoricalReplayDiagnostics,
   getNeteaseListenReportStatus,
@@ -905,15 +982,101 @@ const syncStatus = computed(() => {
   return status
 })
 const pendingUnsubmittedSeconds = computed(() => syncStatus.value.todayPending)
-const submittedNeteaseListenSeconds = computed(() => syncStatus.value.todayAccepted)
+const dateAuditExpanded = ref(false)
+const dateAuditTrigger = ref<HTMLButtonElement | null>(null)
+const dateAuditPanel = ref<HTMLElement | null>(null)
+const dateAuditPosition = ref({ left: '0px', top: '0px', maxHeight: 'min(560px, 80vh)' })
+const positionDateAudit = (): void => {
+  if (!dateAuditExpanded.value || !dateAuditTrigger.value || !dateAuditPanel.value) return
+  const anchor = dateAuditTrigger.value.getBoundingClientRect()
+  const margin = 12
+  const gap = 8
+  if (anchor.bottom <= margin || anchor.top >= window.innerHeight - margin) {
+    closeDateAudit(false)
+    return
+  }
+  const below = Math.max(0, window.innerHeight - anchor.bottom - gap - margin)
+  const above = Math.max(0, anchor.top - gap - margin)
+  const opensUp = below < Math.min(280, above)
+  const maxHeight = Math.min(560, opensUp ? above : below)
+  const panel = dateAuditPanel.value
+  const width = panel.offsetWidth
+  const height = Math.min(panel.scrollHeight + 2, maxHeight)
+  dateAuditPosition.value = {
+    left: `${Math.max(margin, Math.min(anchor.right - width, window.innerWidth - width - margin))}px`,
+    top: `${opensUp ? Math.max(margin, anchor.top - gap - height) : anchor.bottom + gap}px`,
+    maxHeight: `${maxHeight}px`
+  }
+}
+const closeDateAudit = (restoreFocus = true): void => {
+  dateAuditExpanded.value = false
+  if (restoreFocus) dateAuditTrigger.value?.focus({ preventScroll: true })
+}
+const handleDateAuditOutsidePointer = (event: PointerEvent): void => {
+  const target = event.target as Node | null
+  if (target && !dateAuditTrigger.value?.contains(target) && !dateAuditPanel.value?.contains(target)) {
+    closeDateAudit(false)
+  }
+}
+const handleDateAuditKeydown = (event: KeyboardEvent): void => {
+  if (event.key !== 'Escape') return
+  event.preventDefault()
+  closeDateAudit()
+}
+const removeDateAuditListeners = (): void => {
+  window.removeEventListener('pointerdown', handleDateAuditOutsidePointer)
+  window.removeEventListener('keydown', handleDateAuditKeydown)
+  window.removeEventListener('resize', positionDateAudit)
+  window.removeEventListener('scroll', positionDateAudit, true)
+}
+watch(dateAuditExpanded, async (open) => {
+  removeDateAuditListeners()
+  if (!open) return
+  window.addEventListener('pointerdown', handleDateAuditOutsidePointer)
+  window.addEventListener('keydown', handleDateAuditKeydown)
+  window.addEventListener('resize', positionDateAudit)
+  window.addEventListener('scroll', positionDateAudit, true)
+  await nextTick()
+  positionDateAudit()
+  dateAuditPanel.value?.focus({ preventScroll: true })
+})
+const datedAudits = computed(() => {
+  void neteaseListenEntries.value
+  void monthReportCheck.value
+  return getNeteaseListenDayAudits(accountId.value, startOfMonth.value, endOfToday.value).filter(
+    (row) =>
+      row.unverifiedSeconds > 0 ||
+      row.pendingSeconds > 0 ||
+      row.dateKey === localDateKey(clockNow.value)
+  )
+})
+const canOpenDateAudit = computed(
+  () => datedAudits.value.length > 0 || monthReportHealth.value?.state === 'stale'
+)
+watch(canOpenDateAudit, (available) => {
+  if (!available) closeDateAudit(false)
+})
+watch([datedAudits, monthReportHealth], async () => {
+  if (!dateAuditExpanded.value) return
+  await nextTick()
+  positionDateAudit()
+})
+const unanchoredDayCount = computed(
+  () => datedAudits.value.filter((row) => row.withoutBaselineSeconds > 0).length
+)
+const submittedNeteaseListenSeconds = computed(
+  () => syncStatus.value.todayAccepted + syncStatus.value.earlierAccepted
+)
 const earlierPendingNeteaseListenSeconds = computed(() => syncStatus.value.earlierPending)
-const earlierAcceptedNeteaseListenSeconds = computed(() => syncStatus.value.earlierAccepted)
 const totalUnsubmittedSeconds = computed(
   () => pendingUnsubmittedSeconds.value + earlierPendingNeteaseListenSeconds.value
 )
-const totalAwaitingSeconds = computed(
-  () => submittedNeteaseListenSeconds.value + earlierAcceptedNeteaseListenSeconds.value
-)
+const totalAwaitingSeconds = computed(() => submittedNeteaseListenSeconds.value)
+const formatDayDifference = (value: number | null): string => {
+  if (value === null) return '—'
+  const seconds = Math.round(value)
+  return `${seconds > 0 ? '+' : seconds < 0 ? '−' : ''}${formatPendingListenDuration(Math.abs(seconds))}`
+}
 const historicalReplayBusy = ref(false)
 const historicalReplayPreview = computed(() => {
   void neteaseListenEntries.value
@@ -975,6 +1138,7 @@ const clearAcceptedBacklog = (): void => {
     periodKey: monthPeriodKey.value
   })
   if (clearedToday + clearedEarlier > 0) {
+    dateAuditExpanded.value = false
     showToast(t('insights.footprint.clearAcceptedDone'))
   }
 }
@@ -1132,7 +1296,7 @@ const reportListenSyncHealth = (monthReportSeconds?: number): void => {
   })
 }
 
-const reconcileEarlierDaysFromMonthReport = (report: any): void => {
+const reconcileEarlierDaysFromMonthReport = (report: any, requestedAt: number): void => {
   if (!report) return
   const monthKey = monthPeriodKey.value.slice(6)
   const todayKey = localDateKey(clockNow.value)
@@ -1153,7 +1317,8 @@ const reconcileEarlierDaysFromMonthReport = (report: any): void => {
       rangeStart: new Date(year, month - 1, day).getTime(),
       rangeEnd: new Date(year, month - 1, day + 1).getTime() - 1,
       remoteSeconds: seconds,
-      finalizedDay: true
+      finalizedDay: true,
+      requestedAt
     })
   }
 }
@@ -1181,6 +1346,7 @@ const loadFootprint = async (): Promise<void> => {
   if (footprintRequestInFlight) return
   footprintRequestInFlight = true
   const requestedAccount = accountId.value
+  const requestedAt = Date.now()
 
   try {
     const uid = user.value.userId
@@ -1238,10 +1404,11 @@ const loadFootprint = async (): Promise<void> => {
       periodKey: todayPeriodKey.value,
       rangeStart: startOfToday.value,
       rangeEnd: endOfToday.value,
-      remoteSeconds: confirmedTodaySeconds
+      remoteSeconds: confirmedTodaySeconds,
+      requestedAt
     })
     reconcileMonthReport(nextMonthSeconds)
-    reconcileEarlierDaysFromMonthReport(currentMonth)
+    reconcileEarlierDaysFromMonthReport(currentMonth, requestedAt)
     reconcileNeteaseListenReport({
       accountId: accountId.value,
       periodKey: totalPeriodKey,
@@ -1274,6 +1441,7 @@ const refreshPendingRemoteDuration = async (): Promise<void> => {
   if (footprintSnapshotInFlight || footprintRequestInFlight || Date.now() < reportRetryAfter) return
   footprintSnapshotInFlight = true
   const requestedAccount = accountId.value
+  const requestedAt = Date.now()
 
   try {
     const [today, month, total] = await Promise.all([
@@ -1350,7 +1518,7 @@ const refreshPendingRemoteDuration = async (): Promise<void> => {
       })
     }
     reconcileMonthReport(nextMonthSeconds)
-    reconcileEarlierDaysFromMonthReport(currentMonth)
+    reconcileEarlierDaysFromMonthReport(currentMonth, requestedAt)
     if (nextTodaySeconds !== undefined) {
       footprint.todaySeconds = nextTodaySeconds
       reconcileNeteaseListenReport({
@@ -1358,7 +1526,8 @@ const refreshPendingRemoteDuration = async (): Promise<void> => {
         periodKey: todayPeriodKey.value,
         rangeStart: startOfToday.value,
         rangeEnd: endOfToday.value,
-        remoteSeconds: confirmedTodaySeconds
+        remoteSeconds: confirmedTodaySeconds,
+        requestedAt
       })
     }
     reportListenSyncHealth(nextMonthSeconds)
@@ -1674,6 +1843,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  removeDateAuditListeners()
   membershipRevision++
   membershipController?.abort()
   window.removeEventListener('vutronmusic-netease-scrobble', handleNeteaseScrobble)
@@ -2107,68 +2277,216 @@ button:disabled {
 .sync-status-title {
   color: var(--color-text);
   font-size: 13px;
+  white-space: nowrap;
 }
 
 .sync-status-heading {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 5px;
 }
 
-.historical-sync-details {
-  min-width: 0;
-  border: 1px solid color-mix(in srgb, var(--color-text) 9%, transparent);
-  border-radius: 10px;
-  color: var(--color-text);
-
-  summary {
-    display: grid;
-    grid-template-columns: 7px minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 7px;
-    padding: 7px 9px;
-    cursor: pointer;
-    list-style: none;
-    font-size: 12px;
-    line-height: 1.4;
-
-    &::-webkit-details-marker {
-      display: none;
-    }
-
-    &::before {
-      content: '';
-      width: 5px;
-      height: 5px;
-      border-right: 1px solid currentColor;
-      border-bottom: 1px solid currentColor;
-      transform: rotate(-45deg);
-    }
-
-    strong {
-      font-variant-numeric: tabular-nums;
-    }
-  }
-
-  &[open] summary::before {
-    transform: rotate(45deg);
-  }
-}
-
-.historical-sync-content {
-  display: grid;
+.sync-status-actions {
+  display: flex;
+  align-items: center;
   gap: 6px;
-  padding: 0 9px 9px;
+  margin-left: auto;
+  font-size: 12px;
+
+  .clear-sync-button,
+  .dated-audit-toggle {
+    min-height: 26px;
+    margin: 0;
+    padding: 3px 8px;
+    border: 0;
+    border-radius: 9px;
+    color: var(--sync-action-accent);
+    background: color-mix(
+      in srgb, var(--sync-action-accent) var(--rainbow-pill-rest, 7%), transparent
+    );
+    box-shadow: inset 0 -2px color-mix(
+      in srgb, var(--sync-action-accent) var(--rainbow-pill-line, 32%), transparent
+    );
+    font: inherit;
+    font-size: inherit;
+    font-weight: 650;
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background 0.12s ease,
+      box-shadow 0.12s ease;
+
+    &:hover:not(:disabled) {
+      background: color-mix(
+        in srgb, var(--sync-action-accent) var(--rainbow-pill-hover, 14%), transparent
+      );
+    }
+
+    &:active:not(:disabled),
+    &[aria-expanded='true']:not(:disabled) {
+      background: color-mix(
+        in srgb, var(--sync-action-accent) var(--rainbow-pill-active, 20%), transparent
+      );
+      box-shadow: inset 0 -3px var(--sync-action-accent);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--sync-action-accent);
+      outline-offset: 2px;
+    }
+
+    &:disabled,
+    &:disabled:hover {
+      background: color-mix(
+        in srgb, var(--sync-action-accent) var(--rainbow-pill-rest, 7%), transparent
+      );
+      opacity: 0.48;
+      cursor: default;
+    }
+  }
+
+  .dated-audit-toggle {
+    --sync-action-accent: var(--date-audit-accent);
+  }
+
+  .clear-sync-button {
+    --sync-action-accent: var(--color-danger, #d9534f);
+  }
 }
 
-.historical-replay-diagnostics {
-  margin: 0;
+.dated-audit-panel {
+  position: fixed;
+  z-index: 530;
+  width: min(480px, calc(100vw - 24px));
+  box-sizing: border-box;
+  overflow: auto;
+  border: 1px solid rgb(128 128 128 / 36%);
+  border-radius: 14px;
+  color: var(--color-text, #202124);
+  background: color-mix(in srgb, var(--color-body-bg, #fff) 92%, transparent);
+  box-shadow:
+    0 18px 48px rgb(0 0 0 / 30%),
+    0 0 0 1px rgb(255 255 255 / 3.5%) inset;
+  backdrop-filter: blur(22px);
+  -webkit-app-region: no-drag;
+}
+
+.dated-audit-toggle {
+  --date-audit-accent: var(--rainbow-5, #08788d);
+}
+
+body[data-theme='dark'] .dated-audit-toggle {
+  --date-audit-accent: var(--rainbow-5, #74d4e5);
+}
+
+.dated-audit-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 30px;
+  align-items: start;
+  gap: 9px;
+}
+
+.dated-audit-close {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid rgb(128 128 128 / 18%);
+  border-radius: 8px;
+  background: var(--color-secondary-bg-for-transparent, rgb(128 128 128 / 8%));
+  color: inherit;
+  font: inherit;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+
+  &:hover {
+    border-color: rgb(128 128 128 / 38%);
+  }
+}
+
+.dated-audit-popover-enter-active,
+.dated-audit-popover-leave-active {
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease;
+}
+
+.dated-audit-popover-enter-from,
+.dated-audit-popover-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dated-audit-popover-enter-active,
+  .dated-audit-popover-leave-active {
+    transition: none;
+  }
+}
+
+.dated-audit-content {
+  padding: 16px;
+
+  h3 {
+    margin: 0 0 5px;
+    font-size: 15px;
+  }
+
+  header p {
+    margin: 0 0 12px;
+    color: var(--color-secondary);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+}
+
+.dated-audit-scroll {
+  overflow-x: auto;
+}
+
+.dated-audit-report-note {
+  margin-bottom: 12px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-text, #202124) 4%, transparent);
+  color: var(--color-secondary, #666);
   font-size: 12px;
   line-height: 1.5;
-  color: var(--color-text);
-  opacity: 0.74;
+}
+
+.dated-audit-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  th,
+  td {
+    padding: 8px;
+    text-align: left;
+  }
+  thead {
+    color: var(--color-secondary);
+    font-size: 12px;
+  }
+  .dated-audit-values {
+    border-top: 1px solid var(--color-border);
+  }
+  .dated-audit-values th {
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .dated-audit-detail td {
+    padding-top: 0;
+    font-size: 12px;
+    color: var(--color-secondary);
+    line-height: 1.5;
+  }
+  small {
+    display: block;
+    margin-top: 4px;
+  }
 }
 
 .historical-replay-button {

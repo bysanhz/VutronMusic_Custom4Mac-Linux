@@ -31,6 +31,7 @@ import {
 import { listenRealtimeReport } from '../api/modern'
 import {
   extractRealtimeListenSeconds,
+  extractDailyListenSeconds,
   isRealtimeListenReportForMonth
 } from '../services/neteaseModern'
 import { useI18n } from 'vue-i18n'
@@ -49,6 +50,8 @@ import {
   claimPendingNeteaseListenEntries,
   flushNeteaseListenLedger,
   hasNeteaseListenReportBaseline,
+  hasNeteaseDailyReportWindow,
+  prepareNeteaseListenReportBatch,
   hasPendingNeteaseListenEntries,
   localDateKey,
   markNeteaseListenEntryAccepted,
@@ -67,6 +70,7 @@ import { PitchProcessor } from '../utils/pitchProcessor'
 import { getBufferedAheadSeconds } from '../utils/audioBufferHealth'
 import { OwnedObjectUrls } from '../utils/ownedObjectUrls'
 import { createNeteasePauseUploadScheduler } from '../../shared/neteasePauseUpload'
+import { createNeteaseDailyUploadScheduler } from '../../shared/neteaseDailyUpload'
 import { getMinimumNeteaseListenSeconds } from '../../shared/neteaseListenThreshold'
 import { createNeteasePlaybackClock } from '../utils/neteasePlaybackClock'
 import { classifyPlaybackFailure, classifyRendererDelay, shouldRecoverPlayback, shouldRetryTrackLookup, type PlaybackRecovery } from '../../shared/playbackRecovery'
@@ -1290,8 +1294,8 @@ export const usePlayerStore = defineStore(
     const submitNeteaseListenEntries = async (
       entries: NeteaseListenEntry[]
     ): Promise<number> => {
-      // 新月份首次上报前尽量记录远端基准；否则第一次打开足迹页时，
-      // 报表可能已经包含这些上传，增长量无法再用于核销本地待确认时长。
+      // Capture an explicitly dated daily baseline before uploading a new batch.
+      // A monthly aggregate cannot attribute growth to individual playback days.
       const now = new Date()
       const monthKey = localDateKey(now.getTime()).slice(0, 7)
       const periodKey = `month:${monthKey}`
@@ -1299,7 +1303,8 @@ export const usePlayerStore = defineStore(
       if (
         accountId &&
         entries.some((entry) => entry.accountId === accountId && entry.dateKey.startsWith(monthKey)) &&
-        !hasNeteaseListenReportBaseline(accountId, periodKey)
+        (!hasNeteaseListenReportBaseline(accountId, periodKey) ||
+          entries.some((entry) => !hasNeteaseDailyReportWindow(accountId, entry.dateKey)))
       ) {
         try {
           const report = await listenRealtimeReport('month')
@@ -1315,11 +1320,24 @@ export const usePlayerStore = defineStore(
               rangeEnd: now.getTime(),
               remoteSeconds
             })
+            for (const { dateKey, seconds } of extractDailyListenSeconds(report, true)) {
+              if (!entries.some((entry) => entry.dateKey === dateKey)) continue
+              const [year, month, day] = dateKey.split('-').map(Number)
+              reconcileNeteaseListenReport({
+                accountId,
+                periodKey: `today:${dateKey}`,
+                rangeStart: new Date(year, month - 1, day).getTime(),
+                rangeEnd: new Date(year, month - 1, day + 1).getTime() - 1,
+                remoteSeconds: seconds,
+                requestedAt: now.getTime()
+              })
+            }
           }
         } catch (error) {
           console.warn('[Player] 读取网易云本月时长基准失败：', error)
         }
       }
+      prepareNeteaseListenReportBatch(entries.map((entry) => entry.id))
       let submittedCount = 0
       for (const entry of entries) {
         try {
@@ -1475,6 +1493,18 @@ export const usePlayerStore = defineStore(
       const retriedCount = await retryNeteaseScrobbleOutbox()
       return submittedCurrent || retriedCount > 0
     }
+
+    const neteaseDailyUpload = createNeteaseDailyUploadScheduler({
+      submit: () => {
+        if (disposed || currentNeteaseAccountId() === 'anonymous') return
+        // Keep the normal listening threshold and original playback dates.
+        // Force only pending uploads, never accepted-but-unverified receipts.
+        if (currentTrack.value) commitNeteaseSessionProgress(currentTrack.value)
+        void queueNeteaseListenSubmission({ force: true }).catch((error) => {
+          console.warn('[Player] 23:59 提交网易云听歌片段失败：', error)
+        })
+      }
+    })
 
     const scrobbleFM = (track: Track, time: number, completed = false) => {
       if (!enableFM.value) return
@@ -3204,6 +3234,7 @@ export const usePlayerStore = defineStore(
     }
 
     const retryPendingNeteaseListen = (): void => {
+      neteaseDailyUpload.check()
       const accountId = currentNeteaseAccountId()
       setActiveNeteaseListenAccount(accountId)
       if (accountId !== 'anonymous' && hasPendingNeteaseListenEntries(accountId)) {
@@ -3258,6 +3289,7 @@ export const usePlayerStore = defineStore(
       title.value = 'VutronMusic'
       handleIpcRenderer()
       initMediaSession()
+      neteaseDailyUpload.start()
       retryPendingNeteaseListen()
       window.addEventListener('online', retryPendingNeteaseListen)
       window.addEventListener('pagehide', persistCurrentNeteaseListenOnExit)
@@ -3338,6 +3370,7 @@ export const usePlayerStore = defineStore(
         navigator.mediaSession.metadata = null
       }
       window.mainApi?.closeMessagePort()
+      neteaseDailyUpload.stop()
       neteasePauseUpload.cancel()
       clearCoverRetryTimer()
       if (currentTrack.value) {
