@@ -420,16 +420,6 @@
   .playback-diagnostics :is(.session-hint, details) {
     color: var(--color-secondary);
   }
-  .heart-mode-assistant .actions .rainbow-heart-negative:not(:disabled) {
-    color: #fff;
-    background: #795c0e;
-    border-color: #795c0e;
-    box-shadow: 0 3px 10px #795c0e33;
-    &:hover {
-      background: #644b09;
-      border-color: #644b09;
-    }
-  }
   .explicit-feedback {
     color: var(--color-text);
     border: 1px solid color-mix(in srgb, var(--rainbow-repeat) 30%, transparent);

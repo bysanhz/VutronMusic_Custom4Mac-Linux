@@ -28,6 +28,11 @@ import '../../../src/renderer/utils/diagnosticsSnapshotSettings'
 import * as heartSession from '../../../src/renderer/utils/heartModeSession'
 import * as heartProfile from '../../../src/renderer/utils/heartModeProfile'
 
+const HeartModeAssistant = defineAsyncComponent(
+  () => import('../../../src/renderer/components/HeartModeAssistant.vue')
+)
+const showHeartAssistant = ref(false)
+
 const requests: string[] = []
 let outputDeviceEnumerations = 0
 let outputDeviceEnumerationsCompleted = 0
@@ -180,6 +185,11 @@ const app = createApp({
       navigate: (path: string) => router.push(path),
       heartSession,
       heartProfile,
+      mountHeartAssistant: async () => {
+        const { setFeatureLanguage } = await import('../../../src/renderer/utils/v327FeatureShared')
+        setFeatureLanguage(settings.general.language)
+        showHeartAssistant.value = true
+      },
       handlers,
       subscriptions,
       initialSubscriptions: new Map(
@@ -222,7 +232,8 @@ const app = createApp({
                   })
                 ]
               ),
-              h(PlayerBar)
+              h(PlayerBar),
+              showHeartAssistant.value ? h(HeartModeAssistant) : null
             ]
           )
         : h('div', [

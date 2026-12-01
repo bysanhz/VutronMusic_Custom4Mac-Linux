@@ -1682,3 +1682,153 @@ test('an unavailable paused resume clears old bytes without advancing or startin
   )
   expect(errors).toEqual([])
 })
+
+test('heart assistant aligns four compact feedback actions and folds detailed recommendation explanations', async ({}, testInfo) => {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1124, 820))
+  await page.goto(page.url() + '?ui=1')
+  await page.route('**/netease/song/detail?*', (route) =>
+    route.fulfill({
+      json: {
+        code: 200,
+        songs: [{ id: 101, name: 'Guardian', ar: [{ id: 201, name: 'Lindsey Stirling' }] }]
+      }
+    })
+  )
+  await page.evaluate(async () => {
+    const probe = (window as any).playbackProbe
+    probe.settings.general.language = 'zh'
+    probe.language('zh')
+    probe.settings.theme.appearance = 'light'
+    document.documentElement.dataset.accentTheme = 'rainbow'
+    probe.heartProfile.setHeartModeCustomAlgorithmEnabled(true)
+    const session = probe.heartSession.createHeartModeSession({
+      profile: probe.heartProfile.getHeartModePresetProfile('balanced'),
+      seedIds: [101],
+      playlistId: 10,
+      sourceSeedByTrackID: { '1': 101 },
+      enqueuedTrackIDs: [1],
+      pendingTrackIDs: [2]
+    })
+    session.recommendationReasons['1'] = {
+      trackId: 1,
+      sourceSeedId: 101,
+      originalRank: 1,
+      finalRank: 1,
+      likedAtRecommendation: false,
+      score: {
+        branchPreference: 0.5,
+        behavior: 0,
+        rankQuality: 0.9,
+        novelty: 1,
+        familiarity: 0,
+        repeatPenalty: 0,
+        recentPlayedPenalty: 0,
+        seedDiversity: 0,
+        total: 1
+      },
+      rerank: {
+        artistViolation: false,
+        seedViolation: false,
+        movedForArtistSpacing: false,
+        movedForSeedSpacing: false,
+        familiarityDeferred: true
+      },
+      recommendedAt: Date.now()
+    }
+    probe.player.currentTrack = {
+      id: 1,
+      type: 'online',
+      name: 'Fixture song',
+      ar: [{ id: 2, name: 'Fixture artist' }],
+      al: { id: 3 },
+      dt: 20000
+    }
+    await probe.mountHeartAssistant()
+  })
+  await page.locator('.heart-mode-trigger').click()
+  const panel = page.locator('.heart-mode-panel')
+  const actions = panel.locator('.actions > button')
+  await expect(actions).toHaveCount(4)
+  await expect(actions.nth(3).locator('span').last()).toHaveText('屏蔽管理')
+  await expect(actions.nth(3)).toHaveAttribute('title', '不想听？管理歌曲和歌手黑名单')
+  const boxes = await actions.evaluateAll((elements) =>
+    elements.map((el) => {
+      const r = el.getBoundingClientRect()
+      const style = getComputedStyle(el)
+      const icon = el.querySelector('svg')!.getBoundingClientRect()
+      const label = el.querySelector('.heart-action-label')!.getBoundingClientRect()
+      const content = el.querySelector('.heart-action-content')!.getBoundingClientRect()
+      return {
+        x: r.x, y: r.y, width: r.width, height: r.height,
+        shadow: style.boxShadow, border: style.borderWidth, fontSize: style.fontSize,
+        iconX: icon.x, labelX: label.x,
+        contentCenterOffset: content.x + content.width / 2 - (r.x + r.width / 2),
+        iconCenterOffset: icon.y + icon.height / 2 - (r.y + r.height / 2)
+      }
+    })
+  )
+  expect(boxes.every((b) => b.shadow.includes('inset') && b.border === '0px')).toBe(true)
+  expect(boxes.every((b) => b.fontSize === boxes[0].fontSize)).toBe(true)
+  expect(
+    boxes.every(
+      (b) => Math.abs(b.width - boxes[0].width) < 1 && Math.abs(b.height - boxes[0].height) < 1
+    )
+  ).toBe(true)
+  expect(boxes[0].y).toBeCloseTo(boxes[1].y, 0)
+  expect(boxes[2].y).toBeCloseTo(boxes[3].y, 0)
+  expect(boxes[0].x).toBeCloseTo(boxes[2].x, 0)
+  expect(boxes[1].x).toBeCloseTo(boxes[3].x, 0)
+  expect(boxes[0].iconX).toBeCloseTo(boxes[2].iconX, 0)
+  expect(boxes[1].iconX).toBeCloseTo(boxes[3].iconX, 0)
+  expect(boxes[0].labelX).toBeCloseTo(boxes[2].labelX, 0)
+  expect(boxes[1].labelX).toBeCloseTo(boxes[3].labelX, 0)
+  expect(boxes.every((b) => Math.abs(b.iconCenterOffset) < 0.5)).toBe(true)
+  expect(boxes.every((b) => Math.abs(b.contentCenterOffset) < 0.5)).toBe(true)
+  expect(boxes[2].y).toBeGreaterThan(boxes[0].y + boxes[0].height)
+  const card = panel.locator('.reason-card')
+  await expect(card.locator('.source strong')).toHaveText('Guardian — Lindsey Stirling')
+  await expect(card.locator('.reason-summary')).toContainText('反馈较好')
+  await expect(card.locator('.reason-details')).not.toHaveAttribute('open', '')
+  await expect(card.locator('ul')).not.toBeVisible()
+  expect((await card.boundingBox())!.height).toBeLessThan(120)
+  await panel.screenshot({
+    path: testInfo.outputPath('heart-compact-light.png'),
+    animations: 'disabled'
+  })
+  await card.locator('summary').click()
+  await expect(card.locator('li')).toHaveCount(4)
+  await expect(card.locator('ul')).toBeVisible()
+  await expect(card.locator('small')).toContainText('不是歌曲的平台来源')
+  await card.locator('summary').click()
+  await actions.nth(0).click()
+  expect(
+    await page.evaluate(
+      () =>
+        (window as any).playbackProbe.heartSession.getCurrentHeartModeSession().branchStates['101']
+          .explicitBoostCount
+    )
+  ).toBe(1)
+  await actions.nth(3).click()
+  await expect(panel.locator('.blocklist-page')).toBeVisible()
+  await panel.locator('[role=tab]').first().click()
+  await page.evaluate(() => {
+    const probe = (window as any).playbackProbe
+    probe.settings.theme.appearance = 'dark'
+    document.body.dataset.theme = 'dark'
+  })
+  await expect(page.locator('.heart-mode-assistant')).toHaveClass(/is-dark/)
+  await panel.screenshot({
+    path: testInfo.outputPath('heart-compact-dark.png'),
+    animations: 'disabled'
+  })
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(360, 740))
+  await expect
+    .poll(async () => {
+      const box = await panel.boundingBox()
+      const width = await page.evaluate(() => innerWidth)
+      return !!box && box.x >= 0 && box.x + box.width <= width
+    })
+    .toBe(true)
+  await expect(actions).toHaveCount(4)
+  expect(errors).toEqual([])
+})

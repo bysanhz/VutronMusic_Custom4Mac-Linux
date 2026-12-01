@@ -1264,34 +1264,11 @@
   }
 }
 
-/* Different session feedback actions are intentionally different SOLID hues,
-   not identical violet blocks. Ensure white text retains strong contrast. */
-:root[data-accent-theme='rainbow'] .heart-mode-assistant .actions .rainbow-heart-positive:not(:disabled) {
-  background: #6843b5;
-  border-color: #6843b5;
-  color: #fff;
-  box-shadow: 0 3px 10px rgba(83, 50, 145, 0.22);
-}
-:root[data-accent-theme='rainbow'] .heart-mode-assistant .actions .rainbow-heart-explore:not(:disabled) {
-  background: #176982;
-  border-color: #176982;
-  color: #fff;
-  box-shadow: 0 3px 10px rgba(23, 105, 130, 0.2);
-}
-:root[data-accent-theme='rainbow'] .heart-mode-assistant .actions .rainbow-heart-positive:hover:not(:disabled) {
-  background: #59369e;
-  border-color: #59369e;
-}
-:root[data-accent-theme='rainbow'] .heart-mode-assistant .actions .rainbow-heart-explore:hover:not(:disabled) {
-  background: #11536b;
-  border-color: #11536b;
-}
-:root[data-accent-theme='rainbow'] .heart-mode-assistant .actions .heart-action-button:disabled {
-  background: var(--color-secondary-bg);
-  border-color: color-mix(in srgb, var(--color-text) 12%, transparent);
-  color: var(--color-text);
-  box-shadow: none;
-  opacity: 0.5;
+/* One compact action style; hue alone distinguishes the four feedback roles. */
+:root[data-accent-theme='rainbow'] .heart-mode-assistant .actions {
+  .rainbow-heart-positive { --heart-action-accent: var(--rainbow-7); }
+  .rainbow-heart-negative { --heart-action-accent: var(--rainbow-3); }
+  .rainbow-heart-explore { --heart-action-accent: var(--rainbow-5); }
 }
 
 
@@ -1846,7 +1823,7 @@
     border-color: color-mix(in srgb, var(--rainbow-5) 32%, transparent);
   }
   .reason-card .source > strong { color: var(--rainbow-5); }
-  .reason-card .source > small { opacity: 0.8; }
+  .reason-card .reason-details > small { opacity: 0.8; }
   .guide-group:nth-child(7n + 1) { --heart-guide-hue: var(--rainbow-1); }
   .guide-group:nth-child(7n + 2) { --heart-guide-hue: var(--rainbow-2); }
   .guide-group:nth-child(7n + 3) { --heart-guide-hue: var(--rainbow-3); }
@@ -1866,24 +1843,7 @@
    section. Keep the neutral reading surface and adapt through paper tokens for
    both light and dark appearances. */
 :root[data-accent-theme='rainbow'] .heart-mode-assistant {
-  .blocklist-shortcut {
-    color: var(--rainbow-2);
-    border-color: color-mix(in srgb, var(--rainbow-2) 34%, transparent);
-    background: color-mix(in srgb, var(--rainbow-2) 9%, var(--heart-rainbow-paper));
-    box-shadow: inset 3px 0 var(--rainbow-2);
-    font-weight: 650;
-  }
-
-  .blocklist-shortcut:is(:hover, :focus-visible) {
-    border-color: var(--rainbow-2);
-    background: color-mix(in srgb, var(--rainbow-2) 16%, var(--heart-rainbow-paper));
-    outline-color: var(--rainbow-2);
-  }
-
-  .blocklist-shortcut:focus-visible {
-    outline: 2px solid var(--rainbow-2);
-    outline-offset: 2px;
-  }
+  .blocklist-shortcut { --heart-action-accent: var(--rainbow-2); }
 
   .blocklist-page > .blocklist-hint {
     padding: 9px 11px;

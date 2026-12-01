@@ -81,19 +81,26 @@
             <div v-if="reason" class="reason-card">
               <div class="source">
                 <span>{{ texts.from }}</span>
-                <strong>{{ sourceSeedName }}</strong>
-                <small>{{ texts.sourceHint }}</small>
+                <strong :title="sourceSeedName">{{ sourceSeedName }}</strong>
               </div>
-              <ul>
-                <li v-for="item in explanationItems" :key="item">{{ item }}</li>
-              </ul>
+              <p v-if="explanationItems.length" class="reason-summary">{{ explanationItems[0] }}</p>
+              <details :key="reason.trackId" class="reason-details">
+                <summary>{{ texts.reasonDetails }}</summary>
+                <small>{{ texts.sourceHint }}</small>
+                <ul>
+                  <li v-for="item in explanationItems" :key="item">{{ item }}</li>
+                </ul>
+              </details>
             </div>
             <div v-else class="muted">
               {{ customAlgorithmEnabled ? texts.noSnapshot : texts.basicModeReason }}
             </div>
           </div>
 
-          <div class="actions">
+          <div
+            class="actions"
+            :class="{ 'actions--english': resolveFeatureLanguage() === 'en' }"
+          >
             <button
               type="button"
               class="heart-action-button rainbow-heart-positive"
@@ -101,8 +108,12 @@
               @pointerdown.stop
               @click.stop="moreLikeThis"
             >
-              <span class="heart-action-icon" aria-hidden="true">＋</span>
-              <span>{{ texts.moreLikeThis }}</span>
+              <span class="heart-action-content">
+                <svg class="heart-feedback-icon" viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M10 4v12M4 10h12" />
+                </svg>
+                <span class="heart-action-label">{{ texts.moreLikeThis }}</span>
+              </span>
             </button>
             <button
               type="button"
@@ -111,8 +122,12 @@
               @pointerdown.stop
               @click.stop="lessLikeThis"
             >
-              <span class="heart-action-icon" aria-hidden="true">−</span>
-              <span>{{ t('playbackInfo.lessLikeThis') }}</span>
+              <span class="heart-action-content">
+                <svg class="heart-feedback-icon" viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M4 10h12" />
+                </svg>
+                <span class="heart-action-label">{{ t('playbackInfo.lessLikeThis') }}</span>
+              </span>
             </button>
             <button
               type="button"
@@ -121,21 +136,31 @@
               @pointerdown.stop
               @click.stop="goFurther"
             >
-              <span class="heart-action-icon" aria-hidden="true">↗</span>
-              <span>{{ texts.goFurther }}</span>
+              <span class="heart-action-content">
+                <svg class="heart-feedback-icon" viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M5 15 15 5M5 5h10v10" />
+                </svg>
+                <span class="heart-action-label">{{ texts.goFurther }}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              class="heart-action-button blocklist-shortcut"
+              :title="texts.blocklistShortcut"
+              @pointerdown.stop
+              @click.stop="panelPage = 'blocklist'"
+            >
+              <span class="heart-action-content">
+                <svg class="heart-feedback-icon" viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M4 6h12M4 14h12M8 3v6M12 11v6" />
+                </svg>
+                <span class="heart-action-label">{{ texts.blocklistShort }}</span>
+              </span>
             </button>
           </div>
           <p v-if="currentFeedback" class="explicit-feedback" role="status"
             >{{ currentFeedback }}<br /><small>{{ t('playbackInfo.feedbackScope') }}</small></p
           >
-          <button
-            type="button"
-            class="blocklist-shortcut"
-            @pointerdown.stop
-            @click.stop="panelPage = 'blocklist'"
-          >
-            🚫 {{ texts.blocklistShortcut }}
-          </button>
 
           <div v-if="customAlgorithmEnabled && session" class="section session-section">
             <div class="section-title">{{ texts.session }}</div>
@@ -638,7 +663,9 @@ const TEXTS = {
     sameSeedDistanceHint: '0=不限制；2=同一兴趣分支再次出现前，中间至少隔 2 首。',
     basicModeReason: '当前使用基础网易云心动模式，不运行自定义评分，因此没有推荐解释快照。',
     why: '为什么推荐这首？',
-    from: '来自这个兴趣分支',
+    from: '兴趣来源',
+    reasonDetails: '详细依据',
+    blocklistShort: '屏蔽管理',
     sourceHint: '当前歌曲由这首 Seed 代表的兴趣路线扩展出来，不是歌曲的平台来源。',
     noSnapshot: '这首歌没有解释快照；下一次新生成或补充的歌曲会自动记录。',
     moreLikeThis: '多来点这种',
@@ -778,7 +805,9 @@ const TEXTS = {
     sameSeedDistanceHint: '0=不限制；2=同一興趣分支再次出現前，中間至少隔 2 首。',
     basicModeReason: '目前使用基礎網易雲心動模式，不執行自訂評分，因此沒有推薦解釋快照。',
     why: '為什麼推薦這首？',
-    from: '來自這個興趣分支',
+    from: '興趣來源',
+    reasonDetails: '詳細依據',
+    blocklistShort: '封鎖管理',
     sourceHint: '目前歌曲由這首 Seed 代表的興趣路線延伸而來，不是歌曲的平台來源。',
     noSnapshot: '這首歌沒有解釋快照；下一次新產生或補充的歌曲會自動記錄。',
     moreLikeThis: '多來點這種',
@@ -934,7 +963,9 @@ const TEXTS = {
     basicModeReason:
       'Basic NetEase Heart Mode is active. Custom scoring is disabled, so no recommendation explanation snapshot is generated.',
     why: 'Why this track?',
-    from: 'From this interest branch',
+    from: 'Interest source',
+    reasonDetails: 'Details',
+    blocklistShort: 'Blocklist',
     sourceHint:
       'The current track was expanded from the interest route represented by this Seed; this is not the music platform source.',
     noSnapshot:
@@ -1803,24 +1834,6 @@ onBeforeUnmount(() => {
   }
 }
 
-.blocklist-shortcut {
-  display: block;
-  width: 100%;
-  margin: 0 0 12px;
-  padding: 8px 10px;
-  border: 1px solid rgba(128, 128, 128, 0.24);
-  border-radius: 9px;
-  color: var(--color-text);
-  background: var(--color-secondary-bg-for-transparent);
-  font: inherit;
-  font-size: 11.5px;
-  text-align: left;
-  cursor: pointer;
-
-  &:hover {
-    border-color: var(--color-primary);
-  }
-}
 
 .blocklist-page {
   display: flex;
@@ -2292,39 +2305,63 @@ onBeforeUnmount(() => {
 }
 
 .reason-card {
-  padding: 11px 12px;
+  padding: 9px 10px;
   border: 1px solid rgba(128, 128, 128, 0.18);
   border-radius: 10px;
   background: var(--color-secondary-bg-for-transparent);
 
   .source {
     display: flex;
-    flex-direction: column;
-    gap: 2px;
+    align-items: baseline;
+    gap: 7px;
+    min-width: 0;
 
     span {
+      flex: 0 0 auto;
       font-size: 11px;
-      opacity: 0.5;
+      opacity: 0.62;
     }
 
     strong {
-      font-size: 13px;
-      line-height: 1.35;
+      min-width: 0;
+      overflow: hidden;
+      font-size: 12px;
+      line-height: 1.4;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  .reason-summary {
+    margin: 6px 0;
+    font-size: 12px;
+    line-height: 1.45;
+    opacity: 0.82;
+  }
+
+  .reason-details {
+    font-size: 11px;
+    line-height: 1.45;
+
+    summary {
+      width: fit-content;
+      color: var(--color-secondary);
+      cursor: pointer;
     }
 
     small {
-      margin-top: 2px;
-      font-size: 10.5px;
-      line-height: 1.45;
-      opacity: 0.52;
+      display: block;
+      margin-top: 7px;
+      font-size: inherit;
+      opacity: 0.65;
     }
   }
 
   ul {
-    margin: 9px 0 0;
-    padding-left: 18px;
-    font-size: 12px;
-    line-height: 1.55;
+    margin: 6px 0 0;
+    padding-left: 16px;
+    font-size: 11px;
+    line-height: 1.5;
     opacity: 0.78;
   }
 }
@@ -2337,9 +2374,86 @@ onBeforeUnmount(() => {
 
 .actions {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  --heart-action-accent: var(--color-primary);
+  --heart-action-label-width: 5em;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-  margin-top: 13px;
+  margin: 10px 0 12px;
+
+  &.actions--english {
+    --heart-action-label-width: 7em;
+  }
+
+  .heart-action-button {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    place-items: center;
+    width: 100%;
+    min-width: 0;
+    height: 40px;
+    min-height: 40px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 11px;
+    color: var(--heart-action-accent);
+    background: color-mix(in srgb, var(--heart-action-accent) 8%, transparent);
+    box-shadow: inset 0 -2px color-mix(in srgb, var(--heart-action-accent) 32%, transparent);
+    font-size: 14px;
+    font-weight: 500;
+    text-align: left;
+    transform: none;
+    filter: none;
+
+    &:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--heart-action-accent) 14%, transparent);
+      transform: none;
+      filter: none;
+    }
+
+    &:active:not(:disabled) {
+      background: color-mix(in srgb, var(--heart-action-accent) 20%, transparent);
+      box-shadow: inset 0 -3px var(--heart-action-accent);
+      transform: none;
+      filter: none;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--heart-action-accent);
+      outline-offset: 2px;
+    }
+
+    &:disabled {
+      opacity: 0.42;
+      cursor: default;
+    }
+  }
+
+  .heart-action-content {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    width: min(100%, calc(26px + var(--heart-action-label-width)));
+    min-width: 0;
+  }
+
+  .heart-action-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .heart-feedback-icon {
+    display: block;
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
 }
 .explicit-feedback {
   margin: 10px 0;
