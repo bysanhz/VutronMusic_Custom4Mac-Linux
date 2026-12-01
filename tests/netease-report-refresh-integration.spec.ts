@@ -479,3 +479,87 @@ test('a delayed month report remains accessible in the audit after local receipt
   await expect(trigger).toBeDisabled()
   expect(errors).toEqual([])
 })
+
+const uploadPanel = () => page.locator('.sync-status-panel')
+const uploadedRow = () =>
+  page.locator('.sync-light-row').filter({ has: page.locator('.sync-light.green') })
+const pendingRow = () =>
+  page.locator('.sync-light-row').filter({ has: page.locator('.sync-light.red') })
+const entries = () => page.evaluate(() => (window as any).listenProbe.entries())
+const refreshAfter = async (nextMode: string, milliseconds = 61_000) => {
+  mode = nextMode
+  await page.clock.fastForward(milliseconds)
+}
+
+test('date diagnostics remain available in logs alongside the original three statuses', async () => {
+  await page.goto(server.resolvedUrls!.local[0])
+  await refreshAfter('ready', 11 * 60_000)
+  await expect(page.locator('.sync-light-row')).toHaveCount(3)
+  await expect(uploadPanel()).toContainText('待核')
+  await expect(page.locator('.dated-audit-toggle')).toBeVisible()
+  await expect(page.locator('.sync-light-row').filter({ hasText: '待核' })).toHaveClass(/active/)
+  const health = await page.evaluate(() => (window as any).listenProbe.healthLogs())
+  expect(health.length).toBeGreaterThan(0)
+  const report = health.at(-1)
+  expect(report.acceptedSeconds).toBe(300)
+  expect(report.dayAudits).toHaveLength(1)
+  expect(report.dayAudits[0]).toMatchObject({
+    dateKey: '2026-11-01',
+    acceptedSeconds: 300,
+    reportedSeconds: 900,
+    differenceSeconds: -600,
+    reason: 'baselineMissing'
+  })
+  const serialized = JSON.stringify(report)
+  expect(serialized).not.toMatch(/fixture|sourceid|songId|https?:|cookie|authorization/i)
+  expect(errors).toEqual([])
+})
+
+test('failed uploads stay pending and successful uploads move to awaiting report confirmation', async () => {
+  await page.goto(server.resolvedUrls!.local[0])
+  const failedId = await page.evaluate(() => (window as any).listenProbe.addPending(true))
+  await expect(pendingRow()).toHaveClass(/active/)
+  await expect(pendingRow()).toContainText('1分29秒')
+  await expect(uploadedRow()).not.toHaveClass(/active/)
+  expect((await entries()).find((entry: any) => entry.id === failedId).attempts).toBe(1)
+  await page.evaluate((id) => (window as any).listenProbe.accept(id), failedId)
+  await expect(pendingRow()).toContainText('0秒')
+  await expect(page.locator('.sync-light-row').filter({ hasText: '待核' })).toHaveClass(/active/)
+  // Receipt retention and remote confirmation remain independent from UI success.
+  const retained = await entries()
+  expect(retained).toHaveLength(2)
+  expect(retained.every((entry: any) => entry.status === 'accepted')).toBe(true)
+  expect(
+    retained.find((entry: any) => entry.id === failedId).confirmedByPeriod['today:2026-11-01'] || 0
+  ).toBe(0)
+  expect(errors).toEqual([])
+})
+
+test('the compact upload panel stays legible in light, dark and narrow layouts', async ({}, testInfo) => {
+  await page.goto(server.resolvedUrls!.local[0])
+  await page.clock.resume()
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show())
+  await uploadPanel().screenshot({ path: testInfo.outputPath('upload-status-light.png') })
+  try {
+    await page.evaluate(() => {
+      document.body.dataset.theme = 'dark'
+    })
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(360, 740))
+    await uploadPanel().scrollIntoViewIfNeeded()
+    await expect
+      .poll(async () => {
+        const box = await uploadPanel().boundingBox()
+        const width = await page.evaluate(() => innerWidth)
+        return !!box && box.x >= 0 && box.x + box.width <= width
+      })
+      .toBe(true)
+    await expect(page.locator('.sync-light-row')).toHaveCount(3)
+    await uploadPanel().screenshot({ path: testInfo.outputPath('upload-status-dark-narrow.png') })
+  } finally {
+    await page.evaluate(() => {
+      delete document.body.dataset.theme
+    })
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(800, 600))
+  }
+  expect(errors).toEqual([])
+})

@@ -7,8 +7,16 @@ import {
   getNeteaseListenSyncDiagnostics,
   neteaseListenEntries,
   recordNeteaseListenSegment,
-  markNeteaseListenEntryAccepted
+  markNeteaseListenEntryAccepted,
+  markNeteaseListenEntryFailed
 } from '../../../src/renderer/utils/neteaseListenLedger'
+
+const healthLogs: unknown[] = []
+;(window as any).mainApi = {
+  send: (channel: string, payload: unknown) => {
+    if (channel === 'listen-sync-health') healthLogs.push(payload)
+  }
+}
 
 // Seed an acknowledged receipt in this isolated profile, without submitting it.
 const [entry] = recordNeteaseListenSegment({
@@ -26,6 +34,20 @@ app.use(createPinia()).use(createI18n({ legacy: false, locale: 'zh', messages: {
 app.provide('scrollMainTo', () => {})
 ;(window as any).listenProbe = {
   entries: () => neteaseListenEntries.value,
+  healthLogs: () => healthLogs,
+  addPending: (failed = false) => {
+    const [pending] = recordNeteaseListenSegment({
+      accountId: 'fixture',
+      sessionId: `pending-${crypto.randomUUID()}`,
+      startedAt: Date.now() - 89_000,
+      endedAt: Date.now(),
+      seconds: 89,
+      params: { id: 4, sourceid: 2, total: 240 }
+    })
+    if (failed) markNeteaseListenEntryFailed(pending.id, new Error('Synthetic network timeout'))
+    return pending.id
+  },
+  accept: (id: string) => markNeteaseListenEntryAccepted(id),
   diagnostics: () => getNeteaseListenSyncDiagnostics('fixture'),
   seedDatedDifference: () => {
     neteaseListenEntries.value = []

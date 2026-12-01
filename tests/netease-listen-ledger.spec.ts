@@ -1296,28 +1296,54 @@ test('new songs match their own baseline without spending growth on same-day leg
   expect(getNeteaseUnmatchedListenSeconds(account, day.start, day.end, day.key)).toBe(887)
 })
 
-test('matches a daily batch all at once and never partially drains the oldest song', () => {
+test('matches a daily batch all at once and does not drain individual songs outside tolerance', () => {
   const day = dailyBatchHarness('whole-batch-only')
-  day.observe(600)
-  const a = day.add(120),
-    b = day.add(180)
-  day.observe(720)
-  expect([day.unconfirmed(a), day.unconfirmed(b)]).toEqual([120, 180])
-  const c = day.add(240)
-  day.observe(960) // Only the NEW song's growth arrived after the partial old report.
-  expect([day.unconfirmed(a), day.unconfirmed(b), day.unconfirmed(c)]).toEqual([120, 180, 240])
-  day.observe(1140)
+  day.observe(6000)
+  const a = day.add(1200),
+    b = day.add(1800)
+  day.observe(7200)
+  expect([day.unconfirmed(a), day.unconfirmed(b)]).toEqual([1200, 1800])
+  const c = day.add(2400)
+  day.observe(9600)
+  expect([day.unconfirmed(a), day.unconfirmed(b), day.unconfirmed(c)]).toEqual([1200, 1800, 2400])
+  day.observe(11400)
   expect(day.totals().accepted).toBe(0)
 })
 
-test('rounding allowance belongs to the whole batch rather than accumulating per song', () => {
+test('ten-minute tolerance belongs to the whole batch rather than accumulating per song', () => {
   const day = dailyBatchHarness('batch-rounding-budget')
-  day.observe(0)
-  const ids = Array.from({ length: 5 }, () => day.add(61))
-  day.observe(240)
-  expect(ids.map(day.unconfirmed)).toEqual([61, 61, 61, 61, 61])
-  day.observe(300)
+  day.observe(10000)
+  const ids = Array.from({ length: 5 }, () => day.add(181))
+  day.observe(10304) // Batch target 10905: a 601-second difference remains unmatched.
+  expect(ids.map(day.unconfirmed)).toEqual([181, 181, 181, 181, 181])
+  day.observe(10306) // A 599-second difference is inside the selected tolerance.
   expect(ids.map(day.unconfirmed)).toEqual([0, 0, 0, 0, 0])
+})
+
+for (const difference of [-601, -600, -599, 0, 599, 600, 601]) {
+  test(`batch matching uses a strict ten-minute boundary at difference ${difference}s`, () => {
+    const day = dailyBatchHarness(`ten-minute-boundary-${difference}`)
+    day.observe(10000)
+    const id = day.add(1200)
+    day.observe(11200 + difference)
+    expect(day.unconfirmed(id)).toBe(Math.abs(difference) < 600 ? 0 : 1200)
+  })
+}
+
+test('the reported 89-second receipt matches a 173-minute daily report against its 166-minute baseline', () => {
+  const day = dailyBatchHarness('reported-89-second-receipt')
+  day.observe(9960)
+  const id = day.add(88.90645699752052)
+  day.observe(10380) // Difference from the batch target is approximately 331 seconds.
+  expect(day.unconfirmed(id)).toBe(0)
+})
+
+test('a widened tolerance still requires growth beyond the pre-upload report baseline', () => {
+  const day = dailyBatchHarness('ten-minute-no-report-growth')
+  day.observe(9960)
+  const id = day.add(89)
+  day.observe(9960)
+  expect(day.unconfirmed(id)).toBe(89)
 })
 
 test('an HTTP snapshot started before a receipt cannot confirm that receipt', () => {

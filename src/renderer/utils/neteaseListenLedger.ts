@@ -105,6 +105,9 @@ const LEGACY_OUTBOX_KEY = 'vutronmusic-netease-scrobble-outbox-v1'
 const PERSIST_INTERVAL_MS = 5000
 const MIN_RETRY_MS = 15_000
 const MAX_RETRY_MS = 30 * 60_000
+// User-selected batch matching tolerance, applied once to the whole daily batch.
+// This is a local reconciliation policy, not an upstream acknowledgement.
+const BATCH_REPORT_TOLERANCE_SECONDS = 10 * 60
 
 const canReadLocalStorage = (): boolean =>
   typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function'
@@ -967,11 +970,11 @@ export const reconcileNeteaseListenReport = (options: {
       accepted.length > 0 &&
       accepted.length === members.length &&
       accepted.every((entry) => (entry.acceptedAt || entry.updatedAt) <= snapshotAt)
-    // One minute of rounding allowance for the WHOLE batch, never per song.
+    // Ten-minute matching tolerance for the WHOLE batch, never per song.
     const matches =
       ready &&
       remoteSeconds > window.baselineSeconds &&
-      Math.abs(remoteSeconds - (window.baselineSeconds + seconds)) < 60
+      Math.abs(remoteSeconds - (window.baselineSeconds + seconds)) < BATCH_REPORT_TOLERANCE_SECONDS
     if (matches) {
       const ids = new Set(accepted.map((entry) => entry.id))
       for (let index = 0; index < entries.length; index++) {

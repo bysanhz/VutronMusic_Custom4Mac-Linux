@@ -1285,6 +1285,9 @@ const reportListenSyncHealth = (monthReportSeconds?: number): void => {
   lastListenSyncHealthAt = now
   window.mainApi?.send('listen-sync-health', {
     ...diagnosis,
+    dayAudits: getNeteaseListenDayAudits(accountId.value, startOfMonth.value, endOfToday.value)
+      .filter((row) => row.unverifiedSeconds > 0)
+      .slice(0, 14),
     monthReportAvailable: monthReportAvailable.value === true,
     monthReportState: monthReportHealth.value?.state ?? null,
     monthReportLatestDate: monthReportHealth.value?.latestDate ?? null,

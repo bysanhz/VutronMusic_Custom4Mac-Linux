@@ -199,7 +199,7 @@ function initWindowIpcMain(win: BrowserWindow): void {
     if (safeNumber(data.oldestAcceptedAgeMinutes) < 10) return
 
     lastListenSyncLogAt = now
-    log.warn('[ListenSync] 已接收的听歌片段仍待远端报表确认', {
+    log.info('[ListenSync] 上报回执与日报核对诊断', {
       acceptedSeconds: safeNumber(data.acceptedSeconds),
       acceptedEntries: safeNumber(data.acceptedEntries, 2000),
       pendingSeconds: safeNumber(data.pendingSeconds),
@@ -226,7 +226,27 @@ function initWindowIpcMain(win: BrowserWindow): void {
         data.monthReportSeconds === null ? null : safeNumber(data.monthReportSeconds),
       monthBaselineSeconds:
         data.monthBaselineSeconds === null ? null : safeNumber(data.monthBaselineSeconds),
-      monthReportRegressionSeconds: safeNumber(data.monthReportRegressionSeconds)
+      monthReportRegressionSeconds: safeNumber(data.monthReportRegressionSeconds),
+      // Date-level accounting only: never log receipt payloads, song IDs or credentials.
+      dayAudits: (Array.isArray(data.dayAudits) ? data.dayAudits : [])
+        .filter((row) => row && typeof row === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(row.dateKey))
+        .slice(0, 14)
+        .map((row) => ({
+          date: row.dateKey,
+          acceptedSeconds: safeNumber(row.acceptedSeconds),
+          unverifiedSeconds: safeNumber(row.unverifiedSeconds),
+          withoutBaselineSeconds: safeNumber(row.withoutBaselineSeconds),
+          reportedSeconds: row.reportedSeconds == null ? null : safeNumber(row.reportedSeconds),
+          differenceSeconds:
+            row.differenceSeconds != null && Number.isFinite(Number(row.differenceSeconds))
+              ? Math.max(-1_000_000, Math.min(1_000_000, Number(row.differenceSeconds)))
+              : null,
+          reason: ['missingReport', 'matched', 'baselineMissing', 'batchPending'].includes(
+            row.reason
+          )
+            ? row.reason
+            : 'unknown'
+        }))
     })
   })
 
