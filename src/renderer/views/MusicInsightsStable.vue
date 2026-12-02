@@ -262,22 +262,11 @@
             </div>
           </div>
           <div
-            v-if="
-              monthReportHealth?.state !== 'stale' &&
-              (monthReportRegressionCheckedAt || monthReportAvailable === false)
-            "
+            v-if="monthReportHealth?.state !== 'stale' && monthReportAvailable === false"
             class="sync-report-unavailable"
             role="status"
           >
-            <template v-if="monthReportRegressionCheckedAt">
-              <span>{{ t('insights.footprint.reportWaitingForUpdate') }}</span>
-              <small>{{
-                t('insights.footprint.reportLastChecked', {
-                  time: monthReportCheckFormatter.format(monthReportRegressionCheckedAt)
-                })
-              }}</small>
-            </template>
-            <template v-else>{{ monthReportMessage }}</template>
+            {{ monthReportMessage }}
           </div>
 
         </div>
@@ -311,11 +300,21 @@
                 </button>
               </header>
               <div
-                v-if="monthReportHealth?.state === 'stale'"
+                v-if="monthReportHealth?.state === 'stale' || monthReportRegressionCheckedAt"
                 class="dated-audit-report-note"
                 role="status"
               >
-                {{ monthReportMessage }}
+                <template v-if="monthReportHealth?.state === 'stale'">{{
+                  monthReportMessage
+                }}</template>
+                <template v-else>
+                  <span>{{ t('insights.footprint.reportWaitingForUpdate') }}</span>
+                  <small>{{
+                    t('insights.footprint.reportLastChecked', {
+                      time: monthReportCheckFormatter.format(monthReportRegressionCheckedAt!)
+                    })
+                  }}</small>
+                </template>
               </div>
               <div v-if="datedAudits.length" class="dated-audit-scroll">
                 <table class="dated-audit-table">
@@ -1051,12 +1050,15 @@ const datedAudits = computed(() => {
   )
 })
 const canOpenDateAudit = computed(
-  () => datedAudits.value.length > 0 || monthReportHealth.value?.state === 'stale'
+  () =>
+    datedAudits.value.length > 0 ||
+    monthReportHealth.value?.state === 'stale' ||
+    !!monthReportRegressionCheckedAt.value
 )
 watch(canOpenDateAudit, (available) => {
   if (!available) closeDateAudit(false)
 })
-watch([datedAudits, monthReportHealth], async () => {
+watch([datedAudits, monthReportHealth, monthReportRegressionCheckedAt], async () => {
   if (!dateAuditExpanded.value) return
   await nextTick()
   positionDateAudit()
@@ -2457,6 +2459,11 @@ body[data-theme='dark'] .dated-audit-toggle {
   color: var(--color-secondary, #666);
   font-size: 12px;
   line-height: 1.5;
+
+  small {
+    display: block;
+    opacity: 0.7;
+  }
 }
 
 .dated-audit-table {

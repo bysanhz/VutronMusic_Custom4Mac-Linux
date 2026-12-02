@@ -205,13 +205,15 @@ test('keeps unresolved dates available on demand while the month report regresse
   mode = 'regressed'
   await page.clock.fastForward(3_661_000)
 
-  const notice = page.locator('.sync-report-unavailable')
-  await expect(notice).toContainText('月报总量与此前快照不同')
-  await expect(notice.locator('small')).toContainText('最近核对')
-  const checkedTime = await notice.locator('small').innerText()
+  await expect(page.locator('.sync-status-panel .sync-report-unavailable')).toHaveCount(0)
+  await expect(page.locator('.dated-audit-panel')).toHaveCount(0)
   await expect(page.locator('.historical-sync-details')).toHaveCount(0)
   const audit = await expandDateAudit()
   await expect(audit).toBeVisible()
+  const notice = audit.locator('.dated-audit-report-note')
+  await expect(notice).toContainText('月报总量与此前快照不同')
+  await expect(notice.locator('small')).toContainText('最近核对')
+  const checkedTime = await notice.locator('small').innerText()
   await expect(audit.locator('.dated-audit-values')).toHaveCount(2)
   await expect(audit).toContainText('2026-11-25')
   await expect(audit).toContainText('2026-11-24')
@@ -475,6 +477,30 @@ test('a delayed month report remains accessible in the audit after local receipt
   await expect(page.locator('.sync-status-panel .sync-report-unavailable')).toHaveCount(0)
   mode = 'ready'
   await page.clock.fastForward(61000)
+  await expect(audit).toHaveCount(0)
+  await expect(trigger).toBeDisabled()
+  expect(errors).toEqual([])
+})
+
+test('a month regression stays available only in the audit even with no local receipts', async () => {
+  mode = 'ready'
+  await page.clock.fastForward(61_000)
+  await expect(page.locator('.rainbow-metric-month')).toContainText('15分')
+  await page.evaluate(() => (window as any).listenProbe.entries().splice(0))
+  mode = 'regressed'
+  await page.clock.fastForward(61_000)
+  const trigger = page.getByRole('button', { name: '按日期核对' })
+  await expect(trigger).toBeEnabled()
+  await expect(page.locator('.sync-status-panel')).not.toContainText('月报总量与此前快照不同')
+  await expect(page.locator('.dated-audit-panel')).toHaveCount(0)
+  await page.clock.fastForward(61_000)
+  await expect(page.locator('.dated-audit-panel')).toHaveCount(0)
+  const audit = await expandDateAudit()
+  await expect(audit.locator('.dated-audit-report-note')).toContainText('月报总量与此前快照不同')
+  await expect(audit.locator('.dated-audit-table')).toHaveCount(0)
+  await expect(page.locator('.sync-light-row')).toHaveCount(3)
+  mode = 'ready'
+  await page.clock.fastForward(61_000)
   await expect(audit).toHaveCount(0)
   await expect(trigger).toBeDisabled()
   expect(errors).toEqual([])
