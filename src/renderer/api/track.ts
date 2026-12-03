@@ -71,7 +71,7 @@ export function checkTrackLiked(ids: Array<number | string>) {
  */
 export async function likeTrack(params: { id: number; like?: boolean }) {
   const modernResult = await likeTrackV1(params)
-  if (isSuccessfulResponse(modernResult)) {
+  if (Number(modernResult?.code) === 200) {
     const verified = await checkTrackLiked([params.id])
     return { ...modernResult, likeCheck: verified }
   }
@@ -84,7 +84,7 @@ export async function likeTrack(params: { id: number; like?: boolean }) {
       timestamp: Date.now()
     }
   })
-  if (isSuccessfulResponse(legacyResult)) return legacyResult
+  if (Number(legacyResult?.code) === 200) return legacyResult
 
   throw new Error('like track failed')
 }

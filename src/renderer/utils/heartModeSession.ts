@@ -1,5 +1,6 @@
 import { heartModeCustomAlgorithmEnabled, type HeartModeProfile } from './heartModeProfile'
 import type { HeartModeScoreBreakdown } from './heartModeScorer'
+import type { HeartModeCandidateOrigin } from './heartModeSeedSelector'
 import type { HeartModeRerankDecision } from './heartModeReranker'
 
 export type HeartModeBranchState = {
@@ -32,6 +33,8 @@ export type HeartModeExplicitFeedback = {
 export type HeartModeRecommendationReason = {
   trackId: number
   sourceSeedId?: number
+  origins?: HeartModeCandidateOrigin[]
+  steering?: HeartModeExplicitFeedbackType
   score: HeartModeScoreBreakdown
   originalRank: number
   finalRank: number
@@ -43,7 +46,7 @@ export type HeartModeRecommendationReason = {
     | 'movedForArtistSpacing'
     | 'movedForSeedSpacing'
     | 'familiarityDeferred'
-  >
+  > & { positionChanged?: boolean }
   recommendedAt: number
 }
 
@@ -51,6 +54,9 @@ export type HeartModeSessionState = {
   id: string
   profile: HeartModeProfile
   seedIds: number[]
+  requestSeedIds?: number[]
+  accountId?: number
+  originsByTrackID?: Record<string, HeartModeCandidateOrigin[]>
   playlistId: number
   startedAt: number
   sourceSeedByTrackID: Record<string, number>
@@ -78,6 +84,7 @@ export type HeartModeBranchFeedbackSignal = {
 }
 
 export const HEART_MODE_SESSION_KEY = 'vutronmusic-heart-mode-session-v1'
+export const HEART_MODE_STEERING_EVENT = 'vutronmusic-heart-mode-steering'
 export const HEART_MODE_SESSION_CHANGE_EVENT = 'vutronmusic-heart-mode-session-change'
 
 const MAX_SESSION_PLAYED_TRACKS = 200
@@ -145,6 +152,17 @@ const normalizeBranchState = (value: unknown, fallbackSeedId: number): HeartMode
   }
 }
 
+const normalizeOrigins = (value: unknown): HeartModeCandidateOrigin[] | undefined => {
+  if (!Array.isArray(value)) return undefined
+  const origins = new Map<number, HeartModeCandidateOrigin>()
+  for (const item of value.slice(0, 8)) {
+    const seedId = normalizePositiveID(item?.seedId)
+    const rank = Number(item?.rank)
+    if (seedId && Number.isInteger(rank) && rank >= 0) origins.set(seedId, { seedId, rank })
+  }
+  return Array.from(origins.values())
+}
+
 const normalizeRecommendationReason = (
   value: unknown,
   fallbackTrackId: number
@@ -157,6 +175,10 @@ const normalizeRecommendationReason = (
   return {
     trackId,
     sourceSeedId,
+    origins: normalizeOrigins(item.origins),
+    steering: ['more-like-this', 'less-like-this', 'go-further'].includes(item.steering)
+      ? item.steering
+      : undefined,
     score: item.score as HeartModeScoreBreakdown,
     originalRank: Math.max(-1, Math.round(Number(item.originalRank) || 0)),
     finalRank: Math.max(0, Math.round(Number(item.finalRank) || 0)),
@@ -166,7 +188,9 @@ const normalizeRecommendationReason = (
       seedViolation: Math.max(0, Number(item.rerank?.seedViolation) || 0),
       movedForArtistSpacing: Boolean(item.rerank?.movedForArtistSpacing),
       movedForSeedSpacing: Boolean(item.rerank?.movedForSeedSpacing),
-      familiarityDeferred: Boolean(item.rerank?.familiarityDeferred)
+      familiarityDeferred: Boolean(item.rerank?.familiarityDeferred),
+      positionChanged:
+        typeof item.rerank?.positionChanged === 'boolean' ? item.rerank.positionChanged : undefined
     },
     recommendedAt: Number(item.recommendedAt) || Date.now()
   }
@@ -223,6 +247,12 @@ const readSession = (): HeartModeSessionState | null => {
     }
 
     const branchStates: Record<string, HeartModeBranchState> = {}
+    const originsByTrackID: Record<string, HeartModeCandidateOrigin[]> = {}
+    for (const [trackID, value] of Object.entries(stored.originsByTrackID || {})) {
+      const origins = normalizeOrigins(value)
+      if (normalizePositiveID(trackID) && origins?.length) originsByTrackID[trackID] = origins
+    }
+
     for (const seedId of seedIds) {
       branchStates[String(seedId)] = normalizeBranchState(
         stored.branchStates?.[String(seedId)],
@@ -246,6 +276,9 @@ const readSession = (): HeartModeSessionState | null => {
       id: String(stored.id),
       profile: stored.profile as HeartModeProfile,
       seedIds,
+      requestSeedIds: normalizeTrackIDs(stored.requestSeedIds ?? seedIds, 8),
+      accountId: normalizePositiveID(stored.accountId) ?? undefined,
+      originsByTrackID,
       playlistId: normalizePositiveID(stored.playlistId) ?? 0,
       startedAt: Number(stored.startedAt) || Date.now(),
       sourceSeedByTrackID,
@@ -294,7 +327,9 @@ export const createHeartModeSession = ({
   playlistId,
   sourceSeedByTrackID,
   enqueuedTrackIDs,
-  pendingTrackIDs
+  pendingTrackIDs,
+  accountId,
+  recommendationReasons = {}
 }: {
   profile: HeartModeProfile
   seedIds: number[]
@@ -302,6 +337,8 @@ export const createHeartModeSession = ({
   sourceSeedByTrackID: Record<string, number>
   enqueuedTrackIDs: number[]
   pendingTrackIDs: number[]
+  accountId?: number
+  recommendationReasons?: Record<string, HeartModeRecommendationReason>
 }): HeartModeSessionState => {
   hydrate()
 
@@ -314,6 +351,9 @@ export const createHeartModeSession = ({
     id: createSessionID(),
     profile: { ...profile },
     seedIds: normalizedSeeds,
+    requestSeedIds: normalizedSeeds,
+    accountId,
+    originsByTrackID: {},
     playlistId: normalizePositiveID(playlistId) ?? 0,
     startedAt: Date.now(),
     sourceSeedByTrackID: { ...sourceSeedByTrackID },
@@ -323,7 +363,7 @@ export const createHeartModeSession = ({
     branchStates,
     steering: createDefaultSteering(),
     explicitFeedback: [],
-    recommendationReasons: {}
+    recommendationReasons
   }
   persist()
   return currentSession
@@ -357,7 +397,7 @@ export const getHeartModeTrackContext = (trackID: number): HeartModeTrackContext
   if (!heartModeCustomAlgorithmEnabled.value || !currentSession) return null
 
   const id = normalizePositiveID(trackID)
-  if (!id) return null
+  if (!id || !currentSession.enqueuedTrackIDs.includes(id)) return null
   const sourceSeedId = resolveHeartModeSourceSeedId(currentSession, id)
   if (!sourceSeedId) return null
 
@@ -468,6 +508,7 @@ export const adjustHeartModeCurrentBranch = (
     -MAX_EXPLICIT_FEEDBACK
   )
   persist()
+  window.dispatchEvent(new CustomEvent(HEART_MODE_STEERING_EVENT, { detail: explicitFeedback }))
   return next
 }
 
@@ -503,6 +544,7 @@ export const steerHeartModeFurther = (
     -MAX_EXPLICIT_FEEDBACK
   )
   persist()
+  window.dispatchEvent(new CustomEvent(HEART_MODE_STEERING_EVENT, { detail: explicitFeedback }))
   return { ...currentSession.steering }
 }
 
@@ -537,64 +579,43 @@ export const recordHeartModeRecommendationReasons = (
   persist()
 }
 
-export const registerHeartModeCandidatePool = ({
-  sourceSeedByTrackID,
-  pendingTrackIDs
-}: {
-  sourceSeedByTrackID: Record<string, number>
-  pendingTrackIDs: Iterable<number>
-}): void => {
-  hydrate()
-  if (!currentSession) return
+export const commitHeartModeQueue = (
+  session: HeartModeSessionState,
+  queued: number[],
+  pending: number[],
+  reasons: HeartModeRecommendationReason[],
+  activeTrackIDs: number[]
+): void => {
+  if (getCurrentHeartModeSession() !== session) return
+  session.enqueuedTrackIDs = normalizeTrackIDs([...session.enqueuedTrackIDs, ...queued])
+  session.pendingTrackIDs = normalizeTrackIDs(pending)
+  for (const reason of reasons) session.recommendationReasons[reason.trackId] = reason
 
-  for (const [trackID, seedID] of Object.entries(sourceSeedByTrackID)) {
-    if (!(trackID in currentSession.sourceSeedByTrackID)) {
-      currentSession.sourceSeedByTrackID[trackID] = seedID
-    }
+  const retained = new Set([
+    ...activeTrackIDs,
+    ...session.pendingTrackIDs,
+    ...session.playedTrackIDs,
+    ...(session.requestSeedIds ?? []),
+    session.seedIds[0]
+  ])
+  for (const key of Object.keys(session.sourceSeedByTrackID)) {
+    if (!retained.has(Number(key))) delete session.sourceSeedByTrackID[key]
   }
-
-  const blocked = new Set([...currentSession.playedTrackIDs, ...currentSession.enqueuedTrackIDs])
-  currentSession.pendingTrackIDs = Array.from(
-    new Set([
-      ...currentSession.pendingTrackIDs,
-      ...Array.from(pendingTrackIDs)
-        .map(normalizePositiveID)
-        .filter((id: number | null): id is number => id !== null)
-    ])
-  )
-    .filter((id) => !blocked.has(id))
-    .slice(-MAX_SESSION_CANDIDATES)
-
-  persist()
-}
-
-export const recordHeartModeEnqueuedTracks = (trackIDs: Iterable<number>): void => {
-  hydrate()
-  if (!currentSession) return
-
-  const normalized = Array.from(trackIDs)
-    .map(normalizePositiveID)
-    .filter((id: number | null): id is number => id !== null)
-  if (!normalized.length) return
-
-  const incoming = new Set(normalized)
-  currentSession.enqueuedTrackIDs = Array.from(
-    new Set([...currentSession.enqueuedTrackIDs, ...normalized])
-  ).slice(-MAX_SESSION_CANDIDATES)
-  currentSession.pendingTrackIDs = currentSession.pendingTrackIDs.filter((id) => !incoming.has(id))
-  persist()
-}
-
-export const replaceHeartModePendingTracks = (trackIDs: Iterable<number>): void => {
-  hydrate()
-  if (!currentSession) return
-
-  const blocked = new Set([...currentSession.playedTrackIDs, ...currentSession.enqueuedTrackIDs])
-  currentSession.pendingTrackIDs = Array.from(trackIDs)
-    .map(normalizePositiveID)
-    .filter((id: number | null): id is number => id !== null)
-    .filter((id, index, values) => values.indexOf(id) === index && !blocked.has(id))
-    .slice(0, MAX_SESSION_CANDIDATES)
+  for (const key of Object.keys(session.originsByTrackID ?? {})) {
+    if (!retained.has(Number(key))) delete session.originsByTrackID![key]
+  }
+  for (const key of Object.keys(session.recommendationReasons)) {
+    if (!retained.has(Number(key))) delete session.recommendationReasons[key]
+  }
+  const seeds = new Set([
+    session.seedIds[0],
+    ...(session.requestSeedIds ?? session.seedIds),
+    ...Object.values(session.sourceSeedByTrackID)
+  ])
+  session.seedIds = session.seedIds.filter((id) => seeds.has(id))
+  for (const key of Object.keys(session.branchStates)) {
+    if (!seeds.has(Number(key))) delete session.branchStates[key]
+  }
   persist()
 }
 
@@ -603,7 +624,12 @@ export const recordHeartModePlayedTrack = (trackID: number): void => {
   if (!currentSession) return
 
   const id = normalizePositiveID(trackID)
-  if (!id || !(String(id) in currentSession.sourceSeedByTrackID)) return
+  if (
+    !id ||
+    !currentSession.enqueuedTrackIDs.includes(id) ||
+    currentSession.playedTrackIDs.includes(id)
+  )
+    return
 
   currentSession.playedTrackIDs = [
     ...currentSession.playedTrackIDs.filter((item) => item !== id),

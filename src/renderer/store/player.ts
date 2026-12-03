@@ -1,3 +1,5 @@
+import { getCurrentHeartModeSession, recordHeartModePlayedTrack } from '../utils/heartModeSession'
+import { recordHeartModeTrackIDs } from '../utils/heartModeHistory'
 import { redactDiagnosticText } from '../../shared/diagnosticRedaction'
 import { subscribeMainEvent } from '../utils/ipcSubscription'
 import { defineStore } from 'pinia'
@@ -45,7 +47,14 @@ import {
   consumeSleepTimerAtTrackEnd,
   registerSleepTimerPauseHandler
 } from '../utils/sleepTimerSettings'
-import { markPlaybackEndReason } from '../utils/playbackFeedback'
+import {
+  markPlaybackEndReason,
+  finishPlaybackFeedbackAtEnd,
+  startPlaybackFeedbackOnPlaying,
+  rebasePlaybackFeedbackProgress
+} from '../utils/playbackFeedback'
+import { recordRecentTrackOnPlaying } from '../utils/playbackHistory'
+import { isNeteaseEvidenceTrack } from '../utils/heartModeAccount'
 import {
   claimPendingNeteaseListenEntries,
   flushNeteaseListenLedger,
@@ -274,6 +283,12 @@ export const usePlayerStore = defineStore(
       likeAStreamTrack
     } = streamMusicStore
     const dataStore = useDataStore()
+    const listeningAccountId = computed(() => dataStore.user?.userId ?? null)
+    let lastPlayingMediaRevision = -1
+    const isCurrentMediaPlaying = () =>
+      lastPlayingMediaRevision >= 0 && lastPlayingMediaRevision === trackLoadRevision &&
+      !!audioNodes.audio && !audioNodes.audio.paused && !audioNodes.audio.ended &&
+      audioNodes.audio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
     const musicBlocklistStore = useMusicBlocklistStore()
     const { likeATrack } = dataStore
     const { t } = useI18n()
@@ -1048,6 +1063,7 @@ export const usePlayerStore = defineStore(
         return
       }
 
+      heartModeWaitingAtEnd = null
       consecutivePlaybackFailures = 0
       isPersonalFM.value = false
       _list.value = trackIDS
@@ -1117,6 +1133,9 @@ export const usePlayerStore = defineStore(
         if (lookupController.signal.aborted) return false
         playbackRecovery.value = { phase: 'failed', failure: classifyPlaybackFailure(error), attempt: playbackSourceRetryCount }
         trackLookupFailureRevision = revision
+        if (autoPlay && playbackWanted && isHeartModeWaitingForOpeningCandidates()) {
+          heartModeWaitingAtEnd = revision
+        }
         console.error(`[Player] 获取歌曲信息失败: ${trackID}`, error)
         showToast(t('toast.trackInfoFailed'))
         return false
@@ -1771,6 +1790,53 @@ export const usePlayerStore = defineStore(
       return playNext()
     }
 
+    let heartModeWaitingAtEnd: number | null = null
+    const heartModeQueueStart = () => currentTrackIndex.value + (playingNext.value ? 0 : 1)
+    const isHeartModeWaitingForOpeningCandidates = () =>
+      playlistSource.value.type === 'intelligence' &&
+      list.value.length === 1 &&
+      !_playNextList.value.length &&
+      getCurrentHeartModeSession()?.playlistId === playlistSource.value.id
+
+    // Manual "play next" entries use a separate queue. Within the playlist, only the
+    // slots supplied by the current recommendation operation can be rewritten.
+    const updateHeartModeQueue = (automaticSlots: number[], trackIDs: number[]): void => {
+      const slots = new Set(automaticSlots)
+      const previous = list.value
+      let cursor = 0
+      const updated: number[] = []
+      previous.forEach((trackID, index) => {
+        if (!slots.has(index)) {
+          updated.push(trackID)
+        } else if (cursor < trackIDs.length) {
+          updated.push(trackIDs[cursor++])
+        }
+      })
+      updated.push(...trackIDs.slice(cursor))
+
+      const trimCount = Math.max(0, currentTrackIndex.value - 100)
+      updated.splice(0, trimCount)
+      if (_shuffle.value) {
+        const retained = new Set(updated)
+        const existing = new Set(_list.value)
+        _list.value = _list.value.filter((trackID) => retained.has(trackID))
+          .concat(updated.filter((trackID) => !existing.has(trackID)))
+        _shuffleList.value = updated
+      } else {
+        _list.value = updated
+      }
+      currentTrackIndex.value -= trimCount
+
+      if (heartModeWaitingAtEnd === trackLoadRevision && updated[heartModeQueueStart()]) {
+        const revision = trackLoadRevision
+        queueMicrotask(() => {
+          if (heartModeWaitingAtEnd !== revision || trackLoadRevision !== revision) return
+          heartModeWaitingAtEnd = null
+          void playNext()
+        })
+      }
+    }
+
     const playNext = async () => {
       if (playingNext.value) {
         list.value.splice(currentTrackIndex.value, 0, currentTrack.value!.id)
@@ -1780,9 +1846,14 @@ export const usePlayerStore = defineStore(
       const previousPlayingNext = playingNext.value
       playingNext.value = isPlayingNext
       if (!trackID) {
+        if (playlistSource.value.type === 'intelligence' && audioNodes.audio?.ended) {
+          heartModeWaitingAtEnd = trackLoadRevision
+        }
+        playingNext.value = false
         playing.value = false
         return false
       }
+      heartModeWaitingAtEnd = null
       currentTrackIndex.value = index
       const replaced = await replaceCurrentTrack(trackID, true)
       if (
@@ -1796,11 +1867,38 @@ export const usePlayerStore = defineStore(
       return replaced
     }
 
+    const playQueuedHeartModeTrack = async (trackID: number, manual: boolean): Promise<boolean> => {
+      if (playlistSource.value.type !== 'intelligence') return false
+      const queue = manual ? _playNextList.value : list.value
+      const index = queue.indexOf(trackID, manual ? 0 : heartModeQueueStart())
+      if (index < 0) return false
+
+      markPlaybackEndReason('manual-select')
+      if (manual) {
+        _playNextList.value.splice(index, 1)
+        _playNextList.value.unshift(trackID)
+        return playNext()
+      }
+
+      const previousIndex = currentTrackIndex.value
+      const previousPlayingNext = playingNext.value
+      playingNext.value = false
+      currentTrackIndex.value = index
+      const replaced = await replaceCurrentTrack(trackID, true)
+      if (!replaced && trackLookupFailureRevision === trackLoadRevision &&
+        currentTrackIndex.value === index) {
+        currentTrackIndex.value = previousIndex
+        playingNext.value = previousPlayingNext
+      }
+      return replaced
+    }
+
     const nextTrackCallback = () => {
       collectCurrentNeteasePlayback()
       neteasePlaybackClock.suspend()
       neteasePauseUpload.cancel()
       markPlaybackEndReason('natural-end')
+      finishPlaybackFeedbackAtEnd()
       const endedTrack = currentTrack.value
       if (endedTrack) {
         scrobbleFM(endedTrack, 0, true)
@@ -1840,6 +1938,7 @@ export const usePlayerStore = defineStore(
       // A repeat playlist of unavailable tracks must eventually stop, including one-track queues.
       const limit = isPersonalFM.value ? 50 : Math.max(1, Math.min(list.value.length, 50))
       if (consecutivePlaybackFailures >= limit) {
+        if (isHeartModeWaitingForOpeningCandidates()) heartModeWaitingAtEnd = trackLoadRevision
         playbackWanted = false
         playing.value = false
         clearMetadataListener()
@@ -2074,6 +2173,28 @@ export const usePlayerStore = defineStore(
     const _handleMediaPlaying = () => {
       neteasePauseUpload.cancel()
       recordPlaybackMediaEvent('playing')
+      if (currentTrack.value && mediaLoadRevision === trackLoadRevision) {
+        startPlaybackFeedbackOnPlaying()
+        if (lastPlayingMediaRevision !== mediaLoadRevision) {
+          lastPlayingMediaRevision = mediaLoadRevision
+          recordRecentTrackOnPlaying(currentTrack.value)
+        }
+      }
+      const session = getCurrentHeartModeSession()
+      const trackID = Number(currentTrack.value?.id)
+      if (
+        playlistSource.value.type === 'intelligence' &&
+        !playingNext.value &&
+        mediaLoadRevision === trackLoadRevision &&
+        !!currentTrack.value && isNeteaseEvidenceTrack(currentTrack.value) &&
+        session?.playlistId === playlistSource.value.id &&
+        !!session.accountId && session.accountId === listeningAccountId.value &&
+        session.enqueuedTrackIDs.includes(trackID) &&
+        !session.playedTrackIDs.includes(trackID)
+      ) {
+        recordHeartModePlayedTrack(trackID)
+        recordHeartModeTrackIDs([trackID], listeningAccountId.value)
+      }
       notePlaybackProgress(audioNodes.audio?.currentTime || 0, true)
       playing.value = true
       resumeNeteasePlaybackClock()
@@ -2110,11 +2231,13 @@ export const usePlayerStore = defineStore(
       sendAudioHealthEvent('stalled')
     }
     const _handleMediaSeeking = () => {
+      rebasePlaybackFeedbackProgress(audioNodes.audio?.currentTime ?? 0)
       // currentTime may already have jumped by the time seeking fires.
       // Never count that jump as listening time.
       neteasePlaybackClock.suspend()
     }
     const _handleMediaSeeked = () => {
+      rebasePlaybackFeedbackProgress(audioNodes.audio?.currentTime ?? 0)
       recordPlaybackMediaEvent('seeked')
       notePlaybackProgress(audioNodes.audio?.currentTime || 0, true)
       lastUpdateTime = audioNodes.audio?.currentTime || 0
@@ -2214,6 +2337,7 @@ export const usePlayerStore = defineStore(
     }
 
     const playOrPause = async () => {
+      heartModeWaitingAtEnd = null
       if (playing.value || playbackWanted) {
         playing.value = false
         await pause()
@@ -2267,33 +2391,6 @@ export const usePlayerStore = defineStore(
         addToHead ? _playNextList.value.unshift(trackID) : _playNextList.value.push(trackID)
       }
       if (playNow) playNext()
-    }
-
-    /**
-     * 向当前播放列表尾部追加歌曲，不替换当前歌曲、不中断播放。
-     *
-     * Heart Mode rolling queue 使用该动作补充后续歌曲；重复 ID 会被忽略。
-     */
-    const appendTracksToPlaylist = (trackIDs: number[]): number[] => {
-      const existing = new Set(_list.value)
-      const appended = Array.from(
-        new Set(
-          trackIDs
-            .map((id) => Number(id))
-            .filter((id) => Number.isFinite(id) && id > 0 && !existing.has(id))
-        )
-      )
-
-      if (!appended.length) return []
-      _list.value.push(...appended)
-
-      // Heart Mode 会强制 shuffle=false；这里仍保持通用行为，避免其他调用方
-      // 在 shuffle 模式下追加后看不到新歌曲。
-      if (_shuffle.value) {
-        _shuffleList.value.push(...appended)
-      }
-
-      return appended
     }
 
     const shouldTrackNeteaseListenTime = (track: Track | null): boolean => {
@@ -3432,6 +3529,8 @@ export const usePlayerStore = defineStore(
       biquadParams,
       biquadUser,
       convolverParams,
+      listeningAccountId,
+      isCurrentMediaPlaying,
       isLiked,
       isLocalList,
       lyrics,
@@ -3454,7 +3553,10 @@ export const usePlayerStore = defineStore(
       setDevice,
       switchRepeatMode,
       addTrackToPlayNext,
-      appendTracksToPlaylist,
+      heartModeQueueStart,
+      playingNext,
+      updateHeartModeQueue,
+      playQueuedHeartModeTrack,
       playPersonalFM,
       playNextFMTrack,
       moveToFMTrash,

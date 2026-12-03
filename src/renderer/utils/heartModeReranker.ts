@@ -24,10 +24,11 @@ export type HeartModeRerankOptions = {
   rankedTrackIDs: number[]
   metadataByTrackID: ReadonlyMap<number, HeartModeTrackMetadata>
   sourceSeedByTrackID: Map<number, number> | Record<string, number>
-  likedTrackIDs: Iterable<number>
+  familiarTrackIDs: Iterable<number>
   profile: HeartModeProfile
   targetCount?: number
   contextTrackIDs?: Iterable<number>
+  preferredFirstTrackIDs?: ReadonlySet<number>
 }
 
 const normalizeID = (value: unknown): number | null => {
@@ -116,7 +117,7 @@ const evaluateSpacing = ({
  *
  * 策略：
  * 1. 保留 Scorer 第一名（通常是主 seed）作为队首；
- * 2. profile.familiarity 直接映射为最终队列中“已喜欢歌曲”的目标上限比例；
+ * 2. profile.familiarity 直接映射为最终队列中“有重复有效收听记录的歌曲”的目标上限比例；
  *    例如 35 表示约 35%，但主 seed 至少保留 1 首；
  * 3. 在不超过熟悉歌曲上限的候选中，优先满足“同艺人间隔”和“同 seed 间隔”；
  * 4. 若新歌候选不足，熟悉度上限会安全放宽，保证队列不被截断；
@@ -127,10 +128,11 @@ export const rerankHeartModeCandidatesWithDecisions = ({
   rankedTrackIDs,
   metadataByTrackID,
   sourceSeedByTrackID,
-  likedTrackIDs,
+  familiarTrackIDs,
   profile,
   targetCount = 30,
-  contextTrackIDs = []
+  contextTrackIDs = [],
+  preferredFirstTrackIDs
 }: HeartModeRerankOptions): HeartModeRerankResult => {
   const ranked = Array.from(
     new Set(rankedTrackIDs.map(normalizeID).filter((id): id is number => id !== null))
@@ -142,13 +144,13 @@ export const rerankHeartModeCandidatesWithDecisions = ({
   const limit = Math.max(1, Math.round(targetCount))
   const artistDistance = Math.max(0, Math.round(profile.maxSameArtistDistance))
   const seedDistance = Math.max(0, Math.round(profile.maxSameSeedDistance))
-  const liked = new Set(
-    Array.from(likedTrackIDs)
+  const familiar = new Set(
+    Array.from(familiarTrackIDs)
       .map(normalizeID)
       .filter((id): id is number => id !== null)
   )
 
-  const maxLikedCount = Math.max(
+  const maxFamiliarCount = Math.max(
     1,
     Math.ceil(limit * Math.min(1, Math.max(0, Number(profile.familiarity) / 100)))
   )
@@ -159,7 +161,7 @@ export const rerankHeartModeCandidatesWithDecisions = ({
 
   const selected: number[] = []
   const decisions: Record<string, HeartModeRerankDecision> = {}
-  let selectedLikedCount = 0
+  let selectedFamiliarCount = 0
   const remaining = [...ranked]
 
   const recordDecision = (
@@ -182,10 +184,10 @@ export const rerankHeartModeCandidatesWithDecisions = ({
     }
   }
 
-  if (!context.length && remaining.length) {
+  if (!context.length && remaining.length && !preferredFirstTrackIDs?.size) {
     const firstTrackID = remaining.shift()!
     selected.push(firstTrackID)
-    if (liked.has(firstTrackID)) selectedLikedCount += 1
+    if (familiar.has(firstTrackID)) selectedFamiliarCount += 1
     recordDecision(firstTrackID, {
       artistViolation: 0,
       seedViolation: 0,
@@ -202,16 +204,21 @@ export const rerankHeartModeCandidatesWithDecisions = ({
       totalViolation: 0
     }
 
-    const familiarityCapReached = selectedLikedCount >= maxLikedCount
+    const familiarityCapReached = selectedFamiliarCount >= maxFamiliarCount
     const familiarityEligibleIndices = remaining
       .map((trackID, index) => ({ trackID, index }))
-      .filter(({ trackID }) => !liked.has(trackID) || !familiarityCapReached)
+      .filter(({ trackID }) => !familiar.has(trackID) || !familiarityCapReached)
       .map(({ index }) => index)
 
-    const candidateIndices =
+    const eligible =
       familiarityEligibleIndices.length > 0
         ? familiarityEligibleIndices
         : remaining.map((_, index) => index)
+    const preferred =
+      !selected.length && preferredFirstTrackIDs?.size
+        ? eligible.filter((index) => preferredFirstTrackIDs.has(remaining[index]))
+        : []
+    const candidateIndices = preferred.length ? preferred : eligible
 
     const evaluations = new Map<number, ConstraintEvaluation>()
 
@@ -250,11 +257,13 @@ export const rerankHeartModeCandidatesWithDecisions = ({
       (index) => (evaluations.get(index)?.seedViolation ?? 0) > 0
     )
     const familiarityDeferred =
-      familiarityCapReached && remaining.slice(0, bestIndex).some((trackID) => liked.has(trackID))
+      familiarityCapReached &&
+      familiarityEligibleIndices.length > 0 &&
+      remaining.slice(0, bestIndex).some((trackID) => familiar.has(trackID))
 
     const [nextTrackID] = remaining.splice(bestIndex, 1)
     selected.push(nextTrackID)
-    if (liked.has(nextTrackID)) selectedLikedCount += 1
+    if (familiar.has(nextTrackID)) selectedFamiliarCount += 1
     recordDecision(nextTrackID, bestEvaluation, {
       movedForArtistSpacing,
       movedForSeedSpacing,

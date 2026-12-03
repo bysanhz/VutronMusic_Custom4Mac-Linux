@@ -79,16 +79,28 @@
           <div class="section">
             <div class="section-title">{{ texts.why }}</div>
             <div v-if="reason" class="reason-card">
-              <div class="source">
-                <span>{{ texts.from }}</span>
-                <strong :title="sourceSeedName">{{ sourceSeedName }}</strong>
-              </div>
-              <p v-if="explanationItems.length" class="reason-summary">{{ explanationItems[0] }}</p>
-              <details :key="reason.trackId" class="reason-details">
+              <p v-if="reason.originalRank === -1" class="source">{{ texts.openingSeed }}</p>
+              <p v-else-if="reason.sourceSeedId" class="source">
+                {{ texts.sourceBeforeSeed }}<strong>{{ sourceSeedName }}</strong
+                >{{ texts.sourceAfterSeed }}
+              </p>
+              <p v-else class="source">{{ texts.sourceUnknown }}</p>
+              <p class="reason-summary">
+                <strong>{{ texts.rankingLabel }}</strong>
+                {{ rankingSummary }}
+              </p>
+              <details
+                v-if="reason.originalRank !== -1 && (explanationItems.length > 1 || reason.origins?.length)"
+                :key="reason.trackId"
+                class="reason-details"
+              >
                 <summary>{{ texts.reasonDetails }}</summary>
-                <small>{{ texts.sourceHint }}</small>
                 <ul>
-                  <li v-for="item in explanationItems" :key="item">{{ item }}</li>
+                  <li v-for="item in explanationItems.slice(1)" :key="item">{{ item }}</li>
+                  <li v-for="origin in reason.origins" :key="origin.seedId">
+                    {{ seedNames[origin.seedId] || `${texts.seedFallback} #${origin.seedId}` }}
+                    · {{ texts.upstreamRank.replace('{rank}', String(origin.rank + 1)) }}
+                  </li>
                 </ul>
               </details>
             </div>
@@ -97,70 +109,81 @@
             </div>
           </div>
 
-          <div
-            class="actions"
-            :class="{ 'actions--english': resolveFeatureLanguage() === 'en' }"
-          >
+          <div class="actions">
             <button
               type="button"
               class="heart-action-button rainbow-heart-positive"
+              :title="texts.moreLikeThis"
+              :aria-label="texts.moreLikeThis"
               :disabled="!customAlgorithmEnabled || !session"
               @pointerdown.stop
               @click.stop="moreLikeThis"
             >
-              <span class="heart-action-content">
-                <svg class="heart-feedback-icon" viewBox="0 0 20 20" aria-hidden="true">
-                  <path d="M10 4v12M4 10h12" />
-                </svg>
-                <span class="heart-action-label">{{ texts.moreLikeThis }}</span>
-              </span>
+              <svg class="heart-feedback-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 6a1 1 0 0 1 .76-.97l8-2A1 1 0 0 1 18 4v4a1 1 0 0 1-.76.97L10 10.78V17a3.5 3.5 0 1 1-2-3.16V6Z" />
+                <path
+                  d="M14 16h7m-3.5-3.5v7"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                />
+              </svg>
             </button>
             <button
               type="button"
               class="heart-action-button rainbow-heart-negative"
+              :title="t('playbackInfo.lessLikeThis')"
+              :aria-label="t('playbackInfo.lessLikeThis')"
               :disabled="!customAlgorithmEnabled || !session || !reason"
               @pointerdown.stop
               @click.stop="lessLikeThis"
             >
-              <span class="heart-action-content">
-                <svg class="heart-feedback-icon" viewBox="0 0 20 20" aria-hidden="true">
-                  <path d="M4 10h12" />
-                </svg>
-                <span class="heart-action-label">{{ t('playbackInfo.lessLikeThis') }}</span>
-              </span>
+              <svg class="heart-feedback-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 6a1 1 0 0 1 .76-.97l8-2A1 1 0 0 1 18 4v4a1 1 0 0 1-.76.97L10 10.78V17a3.5 3.5 0 1 1-2-3.16V6Z" />
+                <path
+                  d="M14 16h7"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                />
+              </svg>
             </button>
             <button
               type="button"
               class="heart-action-button rainbow-heart-explore"
+              :title="texts.goFurther"
+              :aria-label="texts.goFurther"
               :disabled="!customAlgorithmEnabled || !session"
               @pointerdown.stop
               @click.stop="goFurther"
             >
-              <span class="heart-action-content">
-                <svg class="heart-feedback-icon" viewBox="0 0 20 20" aria-hidden="true">
-                  <path d="M5 15 15 5M5 5h10v10" />
-                </svg>
-                <span class="heart-action-label">{{ texts.goFurther }}</span>
-              </span>
+              <svg class="heart-feedback-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill-rule="evenodd"
+                  d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm4.4 4.8a.6.6 0 0 1 .8.8l-2.5 6.8a.7.7 0 0 1-.4.4l-6.8 2.5a.6.6 0 0 1-.8-.8l2.5-6.8a.7.7 0 0 1 .4-.4l6.8-2.5Z"
+                />
+                <circle cx="12" cy="12" r="1.2" />
+              </svg>
             </button>
             <button
               type="button"
               class="heart-action-button blocklist-shortcut"
               :title="texts.blocklistShortcut"
+              :aria-label="texts.blocklistShort"
               @pointerdown.stop
               @click.stop="panelPage = 'blocklist'"
             >
-              <span class="heart-action-content">
-                <svg class="heart-feedback-icon" viewBox="0 0 20 20" aria-hidden="true">
-                  <path d="M4 6h12M4 14h12M8 3v6M12 11v6" />
-                </svg>
-                <span class="heart-action-label">{{ texts.blocklistShort }}</span>
-              </span>
+              <svg class="heart-feedback-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill-rule="evenodd"
+                  d="M11.65 2.16a.8.8 0 0 1 .7 0l7.13 3.24a.9.9 0 0 1 .52.82V11c0 5.16-2.94 8.75-7.63 10.82a.9.9 0 0 1-.74 0C6.94 19.75 4 16.16 4 11V6.22a.9.9 0 0 1 .52-.82l7.13-3.24Zm-1.83 6a.9.9 0 0 0-1.27 1.28L10.73 11.6l-2.18 2.17a.9.9 0 1 0 1.27 1.28L12 12.87l2.18 2.18a.9.9 0 0 0 1.27-1.28l-2.18-2.17 2.18-2.17a.9.9 0 1 0-1.27-1.28L12 10.33 9.82 8.15Z"
+                />
+              </svg>
             </button>
           </div>
-          <p v-if="currentFeedback" class="explicit-feedback" role="status"
-            >{{ currentFeedback }}<br /><small>{{ t('playbackInfo.feedbackScope') }}</small></p
-          >
+          <p v-if="currentFeedback" class="explicit-feedback" role="status">{{ currentFeedback }}</p>
 
           <div v-if="customAlgorithmEnabled && session" class="section session-section">
             <div class="section-title">{{ texts.session }}</div>
@@ -231,7 +254,7 @@
         </template>
 
         <template v-else-if="panelPage === 'settings'">
-          <div class="subpage-content">
+          <div class="subpage-content profile-settings">
             <div class="settings-card">
               <div class="algorithm-toggle-row">
                 <div>
@@ -249,7 +272,7 @@
 
             <div class="settings-card">
               <div class="profile-field">
-                <span>{{ texts.profileMode }}</span>
+                <strong>{{ texts.profileMode }}</strong>
                 <!-- Preserve the native accessible select for non-rainbow themes. -->
                 <select
                   v-model="selectedProfileMode"
@@ -324,18 +347,22 @@
                 <strong class="rainbow-profile-mode-label">{{ currentProfileModeLabel }}</strong>
                 <p>{{ currentProfileModeDescription }}</p>
                 <div class="profile-summary">
-                  <span class="rainbow-heart-param rainbow-heart-param-novelty"
-                    >{{ texts.noveltyShort }} {{ heartModeProfile.novelty }}</span
-                  >
-                  <span class="rainbow-heart-param rainbow-heart-param-diversity"
-                    >{{ texts.diversityShort }} {{ heartModeProfile.diversity }}</span
-                  >
-                  <span class="rainbow-heart-param rainbow-heart-param-familiarity"
-                    >{{ texts.familiarityShort }} {{ heartModeProfile.familiarity }}</span
-                  >
-                  <span class="rainbow-heart-param rainbow-heart-param-seed"
-                    >{{ texts.seedShort }} {{ heartModeProfile.seedCount }}</span
-                  >
+                  <span class="rainbow-heart-param rainbow-heart-param-novelty">
+                    <span>{{ texts.noveltyShort }}</span>
+                    <span>{{ heartModeProfile.novelty }}</span>
+                  </span>
+                  <span class="rainbow-heart-param rainbow-heart-param-diversity">
+                    <span>{{ texts.diversityShort }}</span>
+                    <span>{{ heartModeProfile.diversity }}</span>
+                  </span>
+                  <span class="rainbow-heart-param rainbow-heart-param-familiarity">
+                    <span>{{ texts.familiarityShort }}</span>
+                    <span>{{ heartModeProfile.familiarity }}</span>
+                  </span>
+                  <span class="rainbow-heart-param rainbow-heart-param-seed">
+                    <span>{{ texts.seedShort }}</span>
+                    <span>{{ heartModeProfile.seedCount }}</span>
+                  </span>
                 </div>
               </div>
 
@@ -471,7 +498,6 @@
             <div class="settings-card blocklist-card blocklist-card-current">
               <div class="blocklist-heading">{{ texts.blocklistCurrent }}</div>
               <template v-if="currentTrack">
-                <div class="blocklist-current-name">{{ currentTrack.name }}</div>
                 <button
                   type="button"
                   class="blocklist-action blocklist-action-song"
@@ -479,7 +505,11 @@
                   :aria-pressed="currentSongBlocked"
                   @click.stop="toggleCurrentSong"
                 >
-                  {{ currentSongBlocked ? texts.unblockCurrentSong : texts.blockCurrentSong }}
+                  <SvgIcon icon-class="library" />
+                  <span>
+                    {{ currentSongBlocked ? texts.unblockSong : texts.blockSong }}
+                    {{ currentTrack.name }}
+                  </span>
                 </button>
                 <div class="blocklist-heading blocklist-artists-label">
                   {{ texts.blocklistCurrentArtists }}
@@ -494,7 +524,11 @@
                     :aria-pressed="artist.blocked"
                     @click.stop="toggleCurrentArtist(artist)"
                   >
-                    {{ artist.blocked ? texts.unblockArtist : texts.blockArtist }} {{ artist.name }}
+                    <SvgIcon icon-class="user" />
+                    <span>
+                      {{ artist.blocked ? texts.unblockArtist : texts.blockArtist }}
+                      {{ artist.name }}
+                    </span>
                   </button>
                 </div>
                 <div v-else class="blocklist-empty">{{ texts.blocklistNoArtist }}</div>
@@ -549,13 +583,13 @@
 
         <template v-else>
           <div class="subpage-content guide-page">
+            <p class="strategy-note">{{ texts.strategyNote }}</p>
             <div v-for="item in strategyItems" :key="item.title" class="guide-group">
               <strong>{{ item.title }}</strong>
               <ul>
                 <li v-for="bullet in item.bullets" :key="bullet">{{ bullet }}</li>
               </ul>
             </div>
-            <div class="strategy-note">{{ texts.strategyNote }}</div>
           </div>
         </template>
       </section>
@@ -579,6 +613,7 @@ import {
   type BlockableArtist
 } from '../store/musicBlocklist'
 import { getTrackDetail } from '../api/track'
+import SvgIcon from './SvgIcon.vue'
 import {
   HEART_MODE_SESSION_CHANGE_EVENT,
   boostHeartModeCurrentBranch,
@@ -619,8 +654,8 @@ const TEXTS = {
     guideHint: '评分、播放反馈和快捷操作规则',
     modeContinuousDesc: '更强调熟悉和连贯，分支少、重复容忍更高，适合长时间顺听。',
     modeBalancedDesc: '在熟悉歌曲与新发现之间保持中间状态，适合作为稳妥的日常模式。',
-    modeDiverseDesc: '明显增加风格跨度并减少熟歌比例，适合想听到更多不同方向时使用。',
-    modeExploreDesc: '最大化新鲜和跳脱，重复容忍最低，适合主动发现陌生歌曲和风格。',
+    modeDiverseDesc: '从更多推荐分支取歌，降低熟歌比例。',
+    modeExploreDesc: '更偏近期没听过的歌，尽量减少重复。',
     modeCustomDesc: '完全按下面的参数控制推荐倾向，适合你自己精细调节。',
     noveltyShort: '新鲜',
     diversityShort: '跳脱',
@@ -638,13 +673,13 @@ const TEXTS = {
     modeExplore: '探索',
     modeCustom: '自定义',
     diversityLabel: '风格跳脱度',
-    diversityHint: '低：更集中在相近风格和主兴趣分支；高：更容易跨兴趣分支、跨风格。',
+    diversityHint: '提高后更容易听到其他种子带来的歌曲。',
     noveltyLabel: '新鲜度',
-    noveltyHint: '低：最近听过或推荐过的歌可以更快回来；高：更偏近期没听过的歌，重复惩罚也更强。',
+    noveltyHint: '调高后，更偏向近期没听过的歌。',
     familiarityLabel: '熟悉感',
-    familiarityHint: '低：减少已喜欢歌曲的占比；高：允许更多已喜欢歌曲进入队列，并给予轻度加分。',
+    familiarityHint: '调高后，队列可容纳更多常听的歌。熟悉度来自实际收听，爱心单独加分。',
     repeatToleranceLabel: '重复容忍度',
-    repeatToleranceHint: '低：强烈回避近期重复；高：更能接受最近听过或推荐过的歌曲再次出现。',
+    repeatToleranceHint: '调高后，最近听过的歌可以更早回来。',
     advanced: '高级参数',
     seedConceptTitle: '什么是兴趣分支（Seed）？',
     seedConceptDesc:
@@ -652,77 +687,82 @@ const TEXTS = {
     seedCount: '兴趣分支数',
     seedCountHint: '1 更聚焦；数量越多，并行的兴趣路线越多、候选方向越广（1–8）。',
     shortCooldown: '短期强冷却（小时）',
-    shortCooldownHint: '调大后，刚推荐过的歌曲在短时间内更不容易再次出现。',
+    shortCooldownHint: '调大后，刚在心动模式中播过的歌要隔更久才容易再出现。',
     mediumCooldown: '中期冷却（天）',
     mediumCooldownHint: '调大后，中期重复惩罚恢复得更慢。',
     longCooldown: '长期衰减（天）',
-    longCooldownHint: '超过这个天数后历史重复惩罚归零；调大后系统会更久记住“最近推荐过”。',
+    longCooldownHint: '调大后，心动模式会更久避开播过的歌。',
     sameArtistDistance: '同艺人最小间隔',
-    sameArtistDistanceHint: '0=不限制；2=同一艺人再次出现前，中间至少隔 2 首。',
+    sameArtistDistanceHint: '设为 2 时，同艺人的歌尽量隔开 2 首。设为 0 时不限。',
     sameSeedDistance: '同兴趣分支最小间隔',
-    sameSeedDistanceHint: '0=不限制；2=同一兴趣分支再次出现前，中间至少隔 2 首。',
+    sameSeedDistanceHint: '设为 2 时，同一分支的歌尽量隔开 2 首。设为 0 时不限。',
     basicModeReason: '当前使用基础网易云心动模式，不运行自定义评分，因此没有推荐解释快照。',
     why: '为什么推荐这首？',
-    from: '兴趣来源',
-    reasonDetails: '详细依据',
+    sourceBeforeSeed: '网易云以「',
+    sourceAfterSeed: '」为种子返回此候选。',
+    sourceUnknown: '未记录候选的种子歌曲。',
+    openingSeed: '本轮从你喜欢的歌曲中选中了这首作为主种子。',
+    rankingLabel: '本地排序：',
+    rankingOpening: '主种子固定在队首。',
+    rankingDefault: '按综合得分和队列规则排位。',
+    reasonDetails: '更多排序依据',
+    upstreamRank: '网易云候选第 {rank} 位',
+    reasonMore: '按你的反馈，优先安排了这个分支的歌。',
+    reasonLess: '根据本轮反馈，优先换了一个分支。',
+    reasonFurther: '优先选了其他分支里的不同候选。',
     blocklistShort: '屏蔽管理',
-    sourceHint: '当前歌曲由这首 Seed 代表的兴趣路线扩展出来，不是歌曲的平台来源。',
-    noSnapshot: '这首歌没有解释快照；下一次新生成或补充的歌曲会自动记录。',
+    noSnapshot: '这首歌暂无推荐依据。',
     moreLikeThis: '多来点这种',
     goFurther: '跳远一点',
     session: '本轮推荐偏好',
-    sessionHint: '只影响当前这轮心动模式；长期 Profile 不会被自动改写。',
-    explore: '新歌倾向',
+    sessionHint: '每次启动心动模式，就开始新一轮。',
+    explore: '新鲜度',
     diversity: '风格分散',
     familiarity: '熟歌倾向',
     branchTitle: '兴趣分支的实时偏好',
     branchHint:
-      '每一行代表由一首 Seed 歌曲扩展出的兴趣路线；右侧状态是整条路线的本轮权重，不是对这首 Seed 歌曲本身的评分。',
+      '每行是一首种子带来的推荐分支。右侧显示整组在本轮的优先级。',
     played: '已听',
     queued: '已入队',
     pending: '待选',
-    sessionAdjusted: '当前参数已按本轮显式操作临时调整，不会修改长期 Profile。',
-    boosted: '已提高这个推荐分支在本轮后续补歌中的权重',
-    further: '下一次补歌会更偏探索、更分散，并减少熟悉歌曲比例',
-    seedFallback: '当前推荐分支',
-    reasonBranch: '你在本轮对这一推荐分支的反馈较好',
-    reasonNovel: '这首歌最近较少出现在你的播放记录中',
-    reasonFamiliar: '这是一首你已经喜欢的歌曲',
-    reasonBehavior: '你过去对这首歌的实际播放反馈较好',
-    reasonArtistSpacing: '为了避免连续出现相同艺人，它被调整到这里',
-    reasonSeedSpacing: '为了避免同一推荐分支过密出现，它被调整到这里',
-    reasonFamiliarityCap: '为了控制熟悉歌曲比例，它在重排中获得了更合适的位置',
-    reasonRank: '它在当前候选中的综合质量排序较高',
-    strategyTitle: '完整策略说明',
-    strategySummary: '评分逻辑，以及哪些操作会改变后续推荐',
-    strategyScoreTitle: '推荐排序',
+    sessionAdjusted: '已按本轮反馈调整上面的数值。',
+    boosted: '已提高这个分支的推荐优先级',
+    further: '已提高探索优先级',
+    seedFallback: '歌曲',
+    reasonBranch: '本轮分支偏好加分',
+    reasonNovel: '近期播放记录里未出现',
+    reasonFamiliar: '你听过这首歌，熟悉度加分',
+    reasonLiked: '已加入喜欢',
+    reasonLikedCap: '部分已喜欢歌曲因比例限制让位',
+    reasonBehavior: '过往播放反馈加分',
+    reasonDiversity: '其他种子分支加分',
+    reasonArtistSpacing: '前面的候选因同艺人间隔让位',
+    reasonSeedSpacing: '前面的候选因同分支间隔让位',
+    reasonFamiliarityCap: '部分熟歌因比例限制让位',
+    reasonReordered: '队列重排调整了位置',
+    reasonRank: '候选顺序加分',
+    strategyScoreTitle: '推荐怎么排',
     strategyScoreBullets: [
-      '多 Seed 并行取得网易云候选，并统一去重。',
-      '综合原始排名、新鲜度、熟悉度、历史播放反馈、重复冷却和当前分支偏好进行评分。',
-      '初始 12 首；剩余少于 5 首时按最新状态重排并补 8 首，同时继续限制同艺人/同 Seed 过密出现。'
+      '从你喜欢的歌里选几首作种子，向网易云取候选。重复歌曲只排一次。',
+      '结合网易云候选名次、你的播放记录和本轮偏好排序，尽量错开同艺人、同分支的歌曲。',
+      '先播开场歌，候选够时补到 12 首。待播少于 5 首时，每次最多补 8 首。'
     ],
-    strategyFeedbackTitle: '播放行为如何改分',
+    strategyFeedbackTitle: '播放记录有什么用',
     strategyFeedbackBullets: [
-      '快速手动跳过：≤15 秒 -4；15–45 秒且完成率 <30% 为 -3；听到中段后切歌通常 -1。',
-      '高完成度后切歌 +1；自然播完 +2；播放期间主动点赞额外 +5。',
-      '听过但没点赞不算负反馈；Seek、播放错误、退出和队列替换也不扣分。'
+      '很快点下一首会减分。实际听完大部分或播放时点爱心加入喜欢会加分。',
+      '记录按账号保存在本机。以后再推荐这首时，近期多次一致的反馈影响更大。'
     ],
-    strategySwitchTitle: '算法开关',
-    strategySwitchBullets: [
-      '开启：使用多 Seed、个性化评分、反馈学习、多样性重排和滚动补歌。',
-      '关闭：下一次启动改用网易云单 Seed 原始推荐顺序；当前队列不会被强制替换。'
-    ],
-    strategyControlTitle: '显式控制',
+    strategyControlTitle: '四个按钮怎么用',
     strategyControlBullets: [
-      '“多来点这种”：提高当前 Seed 分支分数，让同方向歌曲在后续补歌中更容易靠前。',
-      '“跳远一点”：当前 Session 每次 novelty +10、diversity +10、familiarity -10，累计最多 ±30。',
-      '“重置本轮学习”：清除本 Session 的播放反馈、分支分数和临时调整；喜欢歌曲、长期 Profile、推荐历史和当前队列保留。'
+      '多来点这种、少来点这种，立即调整当前分支的后续推荐。',
+      '跳远一点，优先找本轮较少听且候选重合较少的分支，必要时换种子。',
+      '屏蔽管理可长期屏蔽单曲或歌手，随时可以解除。'
     ],
-    strategyNote: '长期 Profile 管整体风格；播放行为和这些按钮只负责当前 Session 的短期纠偏。',
+    strategyNote: '想多听或少听一点，可能只是当下的心情。前三个按钮只影响本轮的自动推荐。',
     reset: '重置本轮学习',
-    resetHint: '清除本轮评分与调试误操作，不删除喜欢、长期 Profile、推荐历史或当前队列。',
+    resetHint: '清除本轮的按钮调整和播放反馈。',
     resetConfirm:
-      '确认重置本轮心动学习？\n\n会清除本 Session 已记录的播放反馈、分支评分和临时控制；不会影响喜欢歌曲、长期 Profile、推荐历史和当前队列。',
+      '重置本轮学习？\n\n会清除本轮的按钮调整、分支偏好和播放反馈。当前队列、喜欢的歌曲、心动设置和推荐历史都会保留。',
     resetDone: '本轮学习已重置',
     removedFeedback: '已移除 {count} 条本轮播放反馈',
     blocklistTab: '黑名单',
@@ -732,8 +772,8 @@ const TEXTS = {
     blocklistCurrentArtists: '当前歌曲的歌手（合唱可单独选择）',
     blocklistNoTrack: '请先播放一首歌，再从这里拉黑。',
     blocklistNoArtist: '当前歌曲没有可识别的歌手信息。',
-    blockCurrentSong: '拉黑当前歌曲',
-    unblockCurrentSong: '解除当前歌曲的拉黑',
+    blockSong: '拉黑歌曲：',
+    unblockSong: '解除歌曲拉黑：',
     blockArtist: '拉黑歌手：',
     unblockArtist: '解除歌手拉黑：',
     blocklistSongs: '已拉黑歌曲',
@@ -761,8 +801,8 @@ const TEXTS = {
     guideHint: '評分、播放回饋和快捷操作規則',
     modeContinuousDesc: '更強調熟悉和連貫，分支少、重複容忍較高，適合長時間順聽。',
     modeBalancedDesc: '在熟悉歌曲與新發現之間保持中間狀態，適合作為穩妥的日常模式。',
-    modeDiverseDesc: '明顯增加風格跨度並降低熟歌比例，適合想聽到更多不同方向時使用。',
-    modeExploreDesc: '最大化新鮮和跳脫，重複容忍最低，適合主動發現陌生歌曲和風格。',
+    modeDiverseDesc: '從更多推薦分支取歌，降低熟歌比例。',
+    modeExploreDesc: '更偏近期沒聽過的歌，盡量減少重複。',
     modeCustomDesc: '完全依下面的參數控制推薦傾向，適合自行精細調整。',
     noveltyShort: '新鮮',
     diversityShort: '跳脫',
@@ -780,13 +820,13 @@ const TEXTS = {
     modeExplore: '探索',
     modeCustom: '自訂',
     diversityLabel: '風格跳脫度',
-    diversityHint: '低：更集中在相近風格和主興趣分支；高：更容易跨興趣分支、跨風格。',
+    diversityHint: '調高後，更容易聽到其他種子帶來的歌曲。',
     noveltyLabel: '新鮮度',
-    noveltyHint: '低：最近聽過或推薦過的歌可以更快回來；高：更偏近期沒聽過的歌，重複懲罰也更強。',
+    noveltyHint: '調高後，更偏向近期沒聽過的歌。',
     familiarityLabel: '熟悉感',
-    familiarityHint: '低：降低已喜歡歌曲的比例；高：允許更多已喜歡歌曲進入佇列，並給予輕度加分。',
+    familiarityHint: '調高後，佇列可容納更多常聽的歌。熟悉度來自實際收聽，愛心另外加分。',
     repeatToleranceLabel: '重複容忍度',
-    repeatToleranceHint: '低：強烈避開近期重複；高：更能接受最近聽過或推薦過的歌曲再次出現。',
+    repeatToleranceHint: '調高後，最近聽過的歌可以更早回來。',
     advanced: '進階參數',
     seedConceptTitle: '什麼是興趣分支（Seed）？',
     seedConceptDesc:
@@ -794,77 +834,82 @@ const TEXTS = {
     seedCount: '興趣分支數',
     seedCountHint: '1 更聚焦；數量越多，平行的興趣路線越多、候選方向越廣（1–8）。',
     shortCooldown: '短期強冷卻（小時）',
-    shortCooldownHint: '調大後，剛推薦過的歌曲在短時間內更不容易再次出現。',
+    shortCooldownHint: '調大後，剛在心動模式中播過的歌較不容易再出現。',
     mediumCooldown: '中期冷卻（天）',
     mediumCooldownHint: '調大後，中期重複懲罰恢復得更慢。',
     longCooldown: '長期衰減（天）',
-    longCooldownHint: '超過這個天數後歷史重複懲罰歸零；調大後系統會更久記住「最近推薦過」。',
+    longCooldownHint: '調大後，心動模式會更久避開播過的歌。',
     sameArtistDistance: '同藝人最小間隔',
-    sameArtistDistanceHint: '0=不限制；2=同一藝人再次出現前，中間至少隔 2 首。',
+    sameArtistDistanceHint: '設為 2 時，同藝人的歌盡量隔開 2 首。設為 0 時不限。',
     sameSeedDistance: '同興趣分支最小間隔',
-    sameSeedDistanceHint: '0=不限制；2=同一興趣分支再次出現前，中間至少隔 2 首。',
+    sameSeedDistanceHint: '設為 2 時，同一分支的歌盡量隔開 2 首。設為 0 時不限。',
     basicModeReason: '目前使用基礎網易雲心動模式，不執行自訂評分，因此沒有推薦解釋快照。',
     why: '為什麼推薦這首？',
-    from: '興趣來源',
-    reasonDetails: '詳細依據',
+    sourceBeforeSeed: '網易雲以「',
+    sourceAfterSeed: '」為種子傳回此候選歌曲。',
+    sourceUnknown: '未記錄候選歌曲的種子。',
+    openingSeed: '本輪從你喜歡的歌曲中選中了這首作為主種子。',
+    rankingLabel: '本機排序：',
+    rankingOpening: '主種子固定在佇列開頭。',
+    rankingDefault: '依綜合分數和佇列規則排序。',
+    reasonDetails: '更多排序依據',
+    upstreamRank: '網易雲候選第 {rank} 位',
+    reasonMore: '依你的回饋，優先安排了這個分支的歌。',
+    reasonLess: '根據本輪回饋，優先換了一個分支。',
+    reasonFurther: '優先選了其他分支裡的不同候選歌曲。',
     blocklistShort: '封鎖管理',
-    sourceHint: '目前歌曲由這首 Seed 代表的興趣路線延伸而來，不是歌曲的平台來源。',
-    noSnapshot: '這首歌沒有解釋快照；下一次新產生或補充的歌曲會自動記錄。',
+    noSnapshot: '這首歌暫無推薦依據。',
     moreLikeThis: '多來點這種',
     goFurther: '跳遠一點',
     session: '本輪推薦偏好',
-    sessionHint: '只影響目前這輪心動模式；長期 Profile 不會被自動改寫。',
-    explore: '新歌傾向',
+    sessionHint: '每次啟動心動模式，就開始新一輪。',
+    explore: '新鮮度',
     diversity: '風格分散',
     familiarity: '熟歌傾向',
     branchTitle: '興趣分支的即時偏好',
     branchHint:
-      '每一行代表由一首 Seed 歌曲延伸出的興趣路線；右側狀態是整條路線的本輪權重，不是對這首 Seed 歌曲本身的評分。',
+      '每一列是一首種子帶來的推薦分支。右側顯示整組在本輪的優先順序。',
     played: '已聽',
     queued: '已入隊',
     pending: '待選',
-    sessionAdjusted: '目前參數已按本輪操作暫時調整，不會修改長期 Profile。',
-    boosted: '已提高這個推薦分支在本輪後續補歌中的權重',
-    further: '下一次補歌會更偏探索、更分散，並降低熟悉歌曲比例',
-    seedFallback: '目前推薦分支',
-    reasonBranch: '你在本輪對這個推薦分支的回饋較好',
-    reasonNovel: '這首歌最近較少出現在你的播放記錄中',
-    reasonFamiliar: '這是一首你已經喜歡的歌曲',
-    reasonBehavior: '你過去對這首歌的實際播放回饋較好',
-    reasonArtistSpacing: '為了避免連續出現相同藝人，它被調整到這裡',
-    reasonSeedSpacing: '為了避免同一推薦分支過密出現，它被調整到這裡',
-    reasonFamiliarityCap: '為了控制熟悉歌曲比例，它在重排中取得更合適的位置',
-    reasonRank: '它在目前候選中的綜合品質排序較高',
-    strategyTitle: '完整策略說明',
-    strategySummary: '評分邏輯，以及哪些操作會改變後續推薦',
-    strategyScoreTitle: '推薦排序',
+    sessionAdjusted: '已依本輪回饋調整上方的數值。',
+    boosted: '已提高這個分支的推薦優先順序',
+    further: '已提高探索優先順序',
+    seedFallback: '歌曲',
+    reasonBranch: '本輪分支偏好加分',
+    reasonNovel: '近期播放記錄裡未出現',
+    reasonFamiliar: '你聽過這首歌，熟悉度加分',
+    reasonLiked: '已加入喜歡',
+    reasonLikedCap: '部分已喜歡歌曲因比例限制讓位',
+    reasonBehavior: '過往播放回饋加分',
+    reasonDiversity: '其他種子分支加分',
+    reasonArtistSpacing: '前面的候選歌曲因同藝人間隔讓位',
+    reasonSeedSpacing: '前面的候選歌曲因同分支間隔讓位',
+    reasonFamiliarityCap: '部分熟歌因比例限制讓位',
+    reasonReordered: '佇列重排調整了位置',
+    reasonRank: '候選順序加分',
+    strategyScoreTitle: '推薦怎麼排',
     strategyScoreBullets: [
-      '多 Seed 平行取得網易雲候選，並統一去重。',
-      '綜合原始排名、新鮮度、熟悉度、歷史播放回饋、重複冷卻和目前分支偏好進行評分。',
-      '初始 12 首；剩餘少於 5 首時依最新狀態重排並補 8 首，同時繼續限制同藝人/同 Seed 過密出現。'
+      '從你喜歡的歌裡選幾首當種子，向網易雲取得候選。重複歌曲只排一次。',
+      '結合網易雲候選名次、你的播放記錄和本輪偏好排序，盡量錯開同藝人、同分支的歌曲。',
+      '先播開場歌，候選足夠時補到 12 首。待播少於 5 首時，每次最多補 8 首。'
     ],
-    strategyFeedbackTitle: '播放行為如何改分',
+    strategyFeedbackTitle: '播放記錄有什麼用',
     strategyFeedbackBullets: [
-      '快速手動跳過：≤15 秒 -4；15–45 秒且完成率 <30% 為 -3；聽到中段後切歌通常 -1。',
-      '高完成度後切歌 +1；自然播完 +2；播放期間主動按喜歡額外 +5。',
-      '聽過但沒按喜歡不算負回饋；Seek、播放錯誤、退出和佇列替換也不扣分。'
+      '很快按下一首會減分。實際聽完大部分或播放時點愛心加入喜歡會加分。',
+      '記錄依帳號儲存在本機。之後再推薦這首時，近期多次一致的回饋影響更大。'
     ],
-    strategySwitchTitle: '演算法開關',
-    strategySwitchBullets: [
-      '開啟：使用多 Seed、個人化評分、回饋學習、多樣性重排和滾動補歌。',
-      '關閉：下一次啟動改用網易雲單 Seed 原始推薦順序；目前佇列不會被強制替換。'
-    ],
-    strategyControlTitle: '顯式控制',
+    strategyControlTitle: '四個按鈕怎麼用',
     strategyControlBullets: [
-      '「多來點這種」：提高目前 Seed 分支分數，讓同方向歌曲在後續補歌中更容易靠前。',
-      '「跳遠一點」：目前 Session 每次 novelty +10、diversity +10、familiarity -10，累計最多 ±30。',
-      '「重置本輪學習」：清除本 Session 的播放回饋、分支分數和暫時調整；喜歡歌曲、長期 Profile、推薦歷史和目前佇列保留。'
+      '多來點這種、少來點這種，立即調整目前分支的後續推薦。',
+      '跳遠一點，優先找本輪較少聽且候選重疊較少的分支，必要時換種子。',
+      '封鎖管理可長期封鎖單曲或歌手，隨時可以解除。'
     ],
-    strategyNote: '長期 Profile 管整體風格；播放行為和這些按鈕只負責目前 Session 的短期修正。',
+    strategyNote: '想多聽或少聽一點，可能只是當下的心情。前三個按鈕只影響本輪的自動推薦。',
     reset: '重置本輪學習',
-    resetHint: '清除本輪評分與測試誤操作，不刪除喜歡、長期 Profile、推薦歷史或目前佇列。',
+    resetHint: '清除本輪的按鈕調整和播放回饋。',
     resetConfirm:
-      '確認重置本輪心動學習？\n\n會清除本 Session 已記錄的播放回饋、分支評分和暫時控制；不會影響喜歡歌曲、長期 Profile、推薦歷史和目前佇列。',
+      '重置本輪學習？\n\n會清除本輪的按鈕調整、分支偏好和播放回饋。目前佇列、喜歡的歌曲、心動設定和推薦歷史都會保留。',
     resetDone: '本輪學習已重置',
     removedFeedback: '已移除 {count} 條本輪播放回饋',
     blocklistTab: '黑名單',
@@ -874,8 +919,8 @@ const TEXTS = {
     blocklistCurrentArtists: '目前歌曲的歌手（合唱可分別選擇）',
     blocklistNoTrack: '請先播放一首歌，再由此封鎖。',
     blocklistNoArtist: '目前歌曲沒有可識別的歌手資訊。',
-    blockCurrentSong: '封鎖目前歌曲',
-    unblockCurrentSong: '取消封鎖目前歌曲',
+    blockSong: '封鎖歌曲：',
+    unblockSong: '取消封鎖歌曲：',
     blockArtist: '封鎖歌手：',
     unblockArtist: '取消封鎖歌手：',
     blocklistSongs: '已封鎖歌曲',
@@ -906,9 +951,9 @@ const TEXTS = {
     modeBalancedDesc:
       'Keeps a middle ground between familiar tracks and discovery; a stable everyday default.',
     modeDiverseDesc:
-      'Increases stylistic range and reduces familiar-track share; useful when you want more variety.',
+      'Draws from more recommendation branches and favors fewer familiar tracks.',
     modeExploreDesc:
-      'Maximizes novelty and stylistic distance with very low repeat tolerance; best for active discovery.',
+      'Favors tracks you haven’t heard recently and discourages repeats.',
     modeCustomDesc:
       'Uses the controls below directly, for precise manual tuning of recommendation behavior.',
     noveltyShort: 'Novel',
@@ -928,17 +973,13 @@ const TEXTS = {
     modeExplore: 'Explore',
     modeCustom: 'Custom',
     diversityLabel: 'Style diversity',
-    diversityHint:
-      'Low stays near the main style and seed branch; high crosses branches and styles more often.',
+    diversityHint: 'Higher values favor tracks from other seeds.',
     noveltyLabel: 'Novelty',
-    noveltyHint:
-      'Low lets recent tracks return sooner; high favors less-recent tracks and strengthens repeat penalties.',
+    noveltyHint: 'Higher values favor tracks you have not heard recently.',
     familiarityLabel: 'Familiarity',
-    familiarityHint:
-      'Low reduces the share of liked tracks; high allows more liked tracks and gives them a small bonus.',
+    familiarityHint: 'Higher values leave more room for tracks you often play. Listening builds familiarity, and a heart gives a separate boost.',
     repeatToleranceLabel: 'Repeat tolerance',
-    repeatToleranceHint:
-      'Low strongly avoids recent repeats; high allows recently heard or recommended tracks to return more easily.',
+    repeatToleranceHint: 'Higher values let recently played tracks return sooner.',
     advanced: 'Advanced parameters',
     seedConceptTitle: 'What is an interest branch (Seed)?',
     seedConceptDesc:
@@ -947,89 +988,87 @@ const TEXTS = {
     seedCountHint:
       '1 is focused; more branches broaden the parallel interest routes and candidate directions (1–8).',
     shortCooldown: 'Strong cooldown (hours)',
-    shortCooldownHint:
-      'Higher values keep just-recommended tracks from returning in the short term for longer.',
+    shortCooldownHint: 'Higher values keep tracks you just played in Heart Mode from returning as quickly.',
     mediumCooldown: 'Medium cooldown (days)',
     mediumCooldownHint: 'Higher values make mid-term repeat penalties recover more slowly.',
     longCooldown: 'Long decay (days)',
-    longCooldownHint:
-      'After this many days, historical repeat penalty reaches zero; higher values remember prior recommendations longer.',
+    longCooldownHint: 'Higher values keep the repeat penalty for past Heart Mode plays active for longer.',
     sameArtistDistance: 'Same-artist minimum spacing',
     sameArtistDistanceHint:
-      '0 = no limit; 2 = at least 2 tracks must appear between songs by the same artist.',
+      'Set to 2 to try to leave two tracks between songs by the same artist. Set to 0 for no limit.',
     sameSeedDistance: 'Same-interest-branch minimum spacing',
     sameSeedDistanceHint:
-      '0 = no limit; 2 = at least 2 tracks must appear between songs from the same interest branch.',
+      'Set to 2 to try to leave two tracks between songs from the same branch. Set to 0 for no limit.',
     basicModeReason:
       'Basic NetEase Heart Mode is active. Custom scoring is disabled, so no recommendation explanation snapshot is generated.',
     why: 'Why this track?',
-    from: 'Interest source',
-    reasonDetails: 'Details',
+    sourceBeforeSeed: 'NetEase returned this candidate using “',
+    sourceAfterSeed: '” as the seed.',
+    sourceUnknown: 'The seed for this candidate was not recorded.',
+    openingSeed: 'This track was selected from your likes as the main seed.',
+    rankingLabel: 'Local ranking:',
+    rankingOpening: 'The main seed opens the queue.',
+    rankingDefault: 'Placed by the combined score and queue rules.',
+    reasonDetails: 'More ranking factors',
+    upstreamRank: 'NetEase rank {rank}',
+    reasonMore: 'Your feedback prioritized this branch.',
+    reasonLess: 'Your feedback prioritized another branch.',
+    reasonFurther: 'Prioritized a different candidate from another branch.',
     blocklistShort: 'Blocklist',
-    sourceHint:
-      'The current track was expanded from the interest route represented by this Seed; this is not the music platform source.',
     noSnapshot:
-      'No explanation snapshot is available for this track yet. Newly generated or refilled tracks will record one automatically.',
+      'No recommendation details for this track.',
     moreLikeThis: 'More like this',
     goFurther: 'Go further',
     session: 'Current recommendation preference',
-    sessionHint:
-      'These values only steer this Heart Mode session; your long-term Profile is not rewritten automatically.',
-    explore: 'New-track tendency',
+    sessionHint: 'Starting Heart Mode begins a new session.',
+    explore: 'Novelty',
     diversity: 'Style spread',
     familiarity: 'Familiar-track tendency',
     branchTitle: 'Live preference for each interest branch',
     branchHint:
-      'Each row is an interest route expanded from one Seed track. The state on the right is the weight of the whole route in this session, not a score for the Seed track itself.',
+      'Each seed has its own branch. The label shows that branch’s priority in this session.',
     played: 'Played',
     queued: 'Queued',
     pending: 'Pending',
     sessionAdjusted:
-      'These changes apply only to this session and do not modify the long-term Profile.',
-    boosted: 'This recommendation branch will have more weight in future refills',
-    further: 'The next refill will explore further, diversify more, and use fewer familiar tracks',
-    seedFallback: 'Current recommendation branch',
-    reasonBranch: 'Your feedback for this recommendation branch has been positive in this session',
-    reasonNovel: 'This track has appeared less often in your recent listening',
-    reasonFamiliar: 'This is already one of your liked tracks',
-    reasonBehavior: 'Your past playback behavior for this track has been positive',
-    reasonArtistSpacing: 'It was repositioned to avoid repeating the same artist too closely',
-    reasonSeedSpacing:
-      'It was repositioned to avoid repeating the same recommendation branch too closely',
-    reasonFamiliarityCap: 'It was repositioned to keep the familiar-track mix under control',
-    reasonRank: 'It ranked highly among the current candidates',
-    strategyTitle: 'Full strategy',
-    strategySummary: 'How scoring works and which actions change future recommendations',
-    strategyScoreTitle: 'Recommendation ranking',
+      'The values above reflect your feedback this session.',
+    boosted: 'Raised this branch’s priority',
+    further: 'Raised exploration priority',
+    seedFallback: 'Track',
+    reasonBranch: 'Boosted by this session’s branch preference',
+    reasonNovel: 'Absent from recent listening history',
+    reasonFamiliar: 'Boosted by familiarity from past listening',
+    reasonLiked: 'In your liked songs',
+    reasonLikedCap: 'Earlier liked tracks moved back under the limit',
+    reasonBehavior: 'Boosted by past playback feedback',
+    reasonDiversity: 'Boosted for coming from another seed branch',
+    reasonArtistSpacing: 'Earlier tracks moved back for artist spacing',
+    reasonSeedSpacing: 'Earlier tracks moved back for seed spacing',
+    reasonFamiliarityCap: 'Earlier familiar tracks moved back under the limit',
+    reasonReordered: 'Moved during queue reordering',
+    reasonRank: 'Boosted by candidate order',
+    strategyScoreTitle: 'How tracks are ranked',
     strategyScoreBullets: [
-      'Fetch and deduplicate candidates from multiple NetEase seed branches.',
-      'Score candidates using original rank, novelty, familiarity, playback feedback, repeat cooldown, and current branch preference.',
-      'Start with 12 tracks; when fewer than 5 remain, rescore the latest state and append 8 while preserving artist/seed spacing.'
+      'Heart Mode uses songs from your likes as seeds to fetch NetEase candidates. Each track is queued once.',
+      'NetEase rank, listening history, and session preferences shape the order. The queue tries to space tracks by the same artist or branch apart.',
+      'The opening track plays first. The queue fills to 12 when enough candidates are available. With fewer than 5 tracks left, up to 8 are added.'
     ],
-    strategyFeedbackTitle: 'Playback actions that change scores',
+    strategyFeedbackTitle: 'How listening history helps',
     strategyFeedbackBullets: [
-      'Fast manual skips: ≤15 seconds -4; 15–45 seconds with <30% completion -3; switching around the middle is usually -1.',
-      'High-completion manual switch +1; natural completion +2; an active like adds +5.',
-      'Heard-but-not-liked is neutral; seeks, playback errors, app exit, and queue replacement do not lower preference.'
+      'Skipping early lowers the score. Listening through most of a track or adding a heart during playback raises it.',
+      'Feedback is saved on this device for each account and carries across sessions. Isolated or older feedback counts less.'
     ],
-    strategySwitchTitle: 'Algorithm switch',
-    strategySwitchBullets: [
-      'On: use multi-seed personalized scoring, feedback learning, diversity reranking, and rolling refills.',
-      'Off: the next start uses NetEase single-seed order; the current queue is not force-replaced.'
-    ],
-    strategyControlTitle: 'Explicit controls',
+    strategyControlTitle: 'What the four buttons do',
     strategyControlBullets: [
-      '“More like this” raises the current seed branch score so that direction can rank higher in later refills.',
-      '“Go further” applies session-only novelty +10, diversity +10, familiarity -10 per click, capped at ±30.',
-      '“Reset session learning” clears this session’s playback feedback, branch scores, and temporary steering while preserving likes, long-term Profile, recommendation history, and current queue.'
+      'More like this and Less like this immediately adjust upcoming recommendations from the current branch.',
+      'Go further favors less-played branches with fewer shared candidates. It can bring in a new seed.',
+      'Blocklist lets you block tracks or artists across sessions and unblock them anytime.'
     ],
-    strategyNote:
-      'The long-term Profile sets the overall style; playback behavior and these controls only steer the current session.',
+    strategyNote: 'Wanting a little more or less of something might just be your mood right now. The first three buttons steer automatic recommendations for this session only.',
     reset: 'Reset session learning',
-    resetHint:
-      'Clears session scores and accidental test feedback without changing likes, long-term Profile, recommendation history, or the current queue.',
+    resetHint: 'Clear this session’s button adjustments and playback feedback.',
     resetConfirm:
-      'Reset learning for this Heart Mode session?\n\nThis removes recorded playback feedback, branch scores, and temporary steering for this session. Likes, long-term Profile, recommendation history, and the current queue remain unchanged.',
+      'Reset learning for this session?\n\nThis clears button adjustments, branch preferences, and playback feedback for this session. Your queue, likes, Heart Mode settings, and recommendation history are kept.',
     resetDone: 'Session learning reset',
     removedFeedback: 'Removed {count} session feedback entries',
     blocklistTab: 'Blocklist',
@@ -1040,8 +1079,8 @@ const TEXTS = {
     blocklistCurrentArtists: 'Artists on this track (choose collaborators separately)',
     blocklistNoTrack: 'Play a track to block it or its artists.',
     blocklistNoArtist: 'No identifiable artists for the current track.',
-    blockCurrentSong: 'Block current track',
-    unblockCurrentSong: 'Unblock current track',
+    blockSong: 'Block track:',
+    unblockSong: 'Unblock track:',
     blockArtist: 'Block artist:',
     unblockArtist: 'Unblock artist:',
     blocklistSongs: 'Blocked tracks',
@@ -1367,7 +1406,7 @@ const currentFeedback = computed(() => {
 
 const sourceSeedName = computed(() => {
   const seedId = reason.value?.sourceSeedId
-  if (!seedId) return texts.value.seedFallback
+  if (!seedId) return ''
   return seedNames.value[String(seedId)] || `${texts.value.seedFallback} #${seedId}`
 })
 
@@ -1382,7 +1421,7 @@ const branchLabel = (score: number) => {
 const branchRows = computed(() => {
   const active = session.value
   if (!active) return []
-  return active.seedIds.map((seedId) => {
+  return (active.requestSeedIds ?? active.seedIds).map((seedId) => {
     const state = active.branchStates[String(seedId)]
     const score = Number(state?.branchScore) || 0
     return {
@@ -1398,23 +1437,51 @@ const explanationItems = computed(() => {
   const current = reason.value
   if (!current) return []
 
-  const result: string[] = []
-  if (current.score.branchPreference >= 0.2) result.push(texts.value.reasonBranch)
-  if (current.score.behavior >= 0.2) result.push(texts.value.reasonBehavior)
-  if (current.rerank.movedForArtistSpacing) result.push(texts.value.reasonArtistSpacing)
-  if (current.rerank.movedForSeedSpacing) result.push(texts.value.reasonSeedSpacing)
-  if (current.rerank.familiarityDeferred) result.push(texts.value.reasonFamiliarityCap)
-  if (current.likedAtRecommendation) result.push(texts.value.reasonFamiliar)
-  if (current.score.novelty >= 0.9 && !current.likedAtRecommendation) {
-    result.push(texts.value.reasonNovel)
+  const separateLikes = current.score.likedPreference !== undefined
+  const rerankReasons: string[] = []
+  if (current.steering === 'more-like-this') rerankReasons.push(texts.value.reasonMore)
+  if (current.steering === 'less-like-this') rerankReasons.push(texts.value.reasonLess)
+  if (current.steering === 'go-further') rerankReasons.push(texts.value.reasonFurther)
+  if (current.rerank.positionChanged !== false) {
+    if (current.rerank.movedForArtistSpacing) rerankReasons.push(texts.value.reasonArtistSpacing)
+    if (current.rerank.movedForSeedSpacing) rerankReasons.push(texts.value.reasonSeedSpacing)
+    if (current.rerank.familiarityDeferred) {
+      rerankReasons.push(separateLikes ? texts.value.reasonFamiliarityCap : texts.value.reasonLikedCap)
+    }
+    if (current.rerank.positionChanged && !rerankReasons.length) {
+      rerankReasons.push(texts.value.reasonReordered)
+    }
   }
-  if (current.score.rankQuality >= 0.65) result.push(texts.value.reasonRank)
 
-  return Array.from(new Set(result)).slice(0, 4)
+  const score = current.score.contributions
+  if (!score) return rerankReasons
+
+  const scoreReasons = [
+    { points: score.rankQuality, label: texts.value.reasonRank },
+    { points: score.novelty, label: texts.value.reasonNovel },
+    {
+      points: score.familiarity,
+      label: separateLikes ? texts.value.reasonFamiliar : texts.value.reasonLiked
+    },
+    { points: score.likedPreference ?? 0, label: texts.value.reasonLiked },
+    { points: score.behavior, label: texts.value.reasonBehavior },
+    { points: score.seedDiversity, label: texts.value.reasonDiversity },
+    { points: score.branchPreference, label: texts.value.reasonBranch }
+  ]
+    .filter(({ points }) => Number.isFinite(points) && points > 0)
+    .sort((a, b) => b.points - a.points)
+    .map(({ label }) => label)
+
+  return [...rerankReasons, ...scoreReasons]
 })
 
+const rankingSummary = computed(() =>
+  reason.value?.originalRank === -1
+    ? texts.value.rankingOpening
+    : explanationItems.value[0] ?? texts.value.rankingDefault
+)
+
 const strategyItems = computed(() => [
-  { title: texts.value.strategySwitchTitle, bullets: texts.value.strategySwitchBullets },
   { title: texts.value.strategyScoreTitle, bullets: texts.value.strategyScoreBullets },
   { title: texts.value.strategyFeedbackTitle, bullets: texts.value.strategyFeedbackBullets },
   { title: texts.value.strategyControlTitle, bullets: texts.value.strategyControlBullets }
@@ -1511,32 +1578,40 @@ const handleColorSchemeChange = (event: MediaQueryListEvent) => {
   systemDark.value = event.matches
 }
 
+let seedNameRequest = 0
+let requestedSeedIDs = ''
 const loadSeedNames = async () => {
-  const ids = session.value?.seedIds ?? []
-  const missing = ids.filter((id) => !seedNames.value[String(id)])
+  const ids = [...new Set([...(session.value?.requestSeedIds ?? session.value?.seedIds ?? []),
+    ...(reason.value?.sourceSeedId ? [reason.value.sourceSeedId] : []),
+    ...(reason.value?.origins ?? []).map(({ seedId }) => seedId)])]
+  const retained = new Set(ids)
+  seedNames.value = Object.fromEntries(Object.entries(seedNames.value).filter(
+    ([id]) => retained.has(Number(id))
+  ))
+  const missing = ids.filter((id) => !seedNames.value[id])
+  const key = missing.join(',')
+  if (key === requestedSeedIDs) return
+  requestedSeedIDs = key
+  const revision = ++seedNameRequest
   if (!missing.length) return
 
   try {
-    const detail = await getTrackDetail(missing.join(','))
-    const songs = Array.isArray(detail?.songs) ? detail.songs : []
+    const detail = await getTrackDetail(key)
+    if (revision !== seedNameRequest) return
     const next = { ...seedNames.value }
-    for (const song of songs) {
+    for (const song of detail?.songs ?? []) {
       const id = Number(song?.id)
-      if (!Number.isFinite(id) || id <= 0) continue
-      const artists = Array.isArray(song?.ar)
-        ? song.ar
-        : Array.isArray(song?.artists)
-          ? song.artists
-          : []
-      const artistNames = artists
-        .map((artist: any) => String(artist?.name || '').trim())
-        .filter(Boolean)
+      if (!retained.has(id)) continue
+      const artists = Array.isArray(song?.ar) ? song.ar : song?.artists ?? []
+      const names = artists.map((artist: any) => String(artist?.name || '').trim()).filter(Boolean)
       const name = String(song?.name || `#${id}`)
-      next[String(id)] = artistNames.length ? `${name} — ${artistNames.join('/')}` : name
+      next[id] = names.length ? `${name} — ${names.join('/')}` : name
     }
     seedNames.value = next
   } catch (error) {
     console.warn('[HeartModeAssistant] seed metadata unavailable:', error)
+  } finally {
+    if (revision === seedNameRequest) requestedSeedIDs = ''
   }
 }
 
@@ -1694,6 +1769,7 @@ onBeforeUnmount(() => {
   -webkit-app-region: no-drag;
   width: min(380px, calc(100vw - 32px));
   overflow: auto;
+  scrollbar-width: none;
   box-sizing: border-box;
   padding: 16px;
   border-radius: 14px;
@@ -1854,12 +1930,6 @@ onBeforeUnmount(() => {
   margin-bottom: 10px;
 }
 
-.blocklist-current-name {
-  font-size: 13px;
-  margin-bottom: 10px;
-  overflow-wrap: anywhere;
-}
-
 .blocklist-artists-label {
   margin-top: 14px;
 }
@@ -1889,6 +1959,23 @@ onBeforeUnmount(() => {
   &:focus-visible {
     outline: 2px solid var(--color-primary);
     outline-offset: 2px;
+  }
+}
+
+.blocklist-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  text-align: start;
+
+  > .svg-icon {
+    flex: 0 0 16px;
+  }
+
+  > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 }
 
@@ -1972,6 +2059,24 @@ onBeforeUnmount(() => {
   padding: 11px 12px 12px;
 }
 
+.profile-settings {
+  --heart-settings-body-size: var(--app-global-font-size, 16px);
+
+  .algorithm-toggle-row strong,
+  .profile-field > strong,
+  .profile-description > strong,
+  .seed-concept > strong {
+    font-size: calc(var(--heart-settings-body-size) * 1.125);
+    line-height: 1.3;
+  }
+
+  .algorithm-toggle-row small,
+  .profile-description > p,
+  .seed-concept > p {
+    font-size: var(--heart-settings-body-size);
+  }
+}
+
 .algorithm-toggle-row {
   display: flex;
   align-items: center;
@@ -1986,12 +2091,7 @@ onBeforeUnmount(() => {
     gap: 2px;
   }
 
-  strong {
-    font-size: 12px;
-  }
-
   small {
-    font-size: 10px;
     line-height: 1.4;
     opacity: 0.56;
   }
@@ -2053,8 +2153,8 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 12px;
 
-  > span {
-    font-size: 11.5px;
+  > strong {
+    min-width: 0;
     font-weight: 650;
   }
 
@@ -2091,12 +2191,10 @@ onBeforeUnmount(() => {
   strong {
     display: block;
     margin-bottom: 3px;
-    font-size: 11.5px;
   }
 
   p {
     margin: 0;
-    font-size: 10.5px;
     line-height: 1.48;
     opacity: 0.66;
   }
@@ -2218,25 +2316,31 @@ onBeforeUnmount(() => {
   > strong {
     display: block;
     margin-bottom: 4px;
-    font-size: 12.5px;
   }
 
   p {
     margin: 0;
-    font-size: 11px;
     line-height: 1.5;
     opacity: 0.68;
   }
 }
 
 .profile-summary {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 5px;
   margin-top: 8px;
 
-  span {
-    padding: 3px 7px;
+  > span {
+    display: flex;
+    flex-wrap: wrap;
+    align-content: center;
+    align-items: center;
+    justify-content: center;
+    gap: 0 4px;
+    min-height: 24px;
+    padding: 2px 3px;
+    white-space: nowrap;
     border: 1px solid rgba(128, 128, 128, 0.18);
     border-radius: 999px;
     background: var(--color-body-bg);
@@ -2311,25 +2415,10 @@ onBeforeUnmount(() => {
   background: var(--color-secondary-bg-for-transparent);
 
   .source {
-    display: flex;
-    align-items: baseline;
-    gap: 7px;
-    min-width: 0;
-
-    span {
-      flex: 0 0 auto;
-      font-size: 11px;
-      opacity: 0.62;
-    }
-
-    strong {
-      min-width: 0;
-      overflow: hidden;
-      font-size: 12px;
-      line-height: 1.4;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
   }
 
   .reason-summary {
@@ -2347,13 +2436,6 @@ onBeforeUnmount(() => {
       width: fit-content;
       color: var(--color-secondary);
       cursor: pointer;
-    }
-
-    small {
-      display: block;
-      margin-top: 7px;
-      font-size: inherit;
-      opacity: 0.65;
     }
   }
 
@@ -2374,52 +2456,26 @@ onBeforeUnmount(() => {
 
 .actions {
   display: grid;
-  --heart-action-accent: var(--color-primary);
-  --heart-action-label-width: 5em;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
   margin: 10px 0 12px;
-
-  &.actions--english {
-    --heart-action-label-width: 7em;
-  }
 
   .heart-action-button {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
     place-items: center;
-    width: 100%;
     min-width: 0;
-    height: 40px;
-    min-height: 40px;
-    padding: 0 10px;
+    min-height: 34px;
+    padding: 0;
     border: 0;
-    border-radius: 11px;
-    color: var(--heart-action-accent);
-    background: color-mix(in srgb, var(--heart-action-accent) 8%, transparent);
-    box-shadow: inset 0 -2px color-mix(in srgb, var(--heart-action-accent) 32%, transparent);
-    font-size: 14px;
-    font-weight: 500;
-    text-align: left;
-    transform: none;
-    filter: none;
+    transition: background-color 160ms ease, box-shadow 160ms ease;
 
-    &:hover:not(:disabled) {
-      background: color-mix(in srgb, var(--heart-action-accent) 14%, transparent);
+    &:is(:hover, :active) {
       transform: none;
       filter: none;
     }
 
-    &:active:not(:disabled) {
-      background: color-mix(in srgb, var(--heart-action-accent) 20%, transparent);
-      box-shadow: inset 0 -3px var(--heart-action-accent);
-      transform: none;
-      filter: none;
-    }
-
-    &:focus-visible {
-      outline: 2px solid var(--heart-action-accent);
-      outline-offset: 2px;
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
     }
 
     &:disabled {
@@ -2428,31 +2484,11 @@ onBeforeUnmount(() => {
     }
   }
 
-  .heart-action-content {
-    display: grid;
-    grid-template-columns: 18px minmax(0, 1fr);
-    align-items: center;
-    gap: 8px;
-    width: min(100%, calc(26px + var(--heart-action-label-width)));
-    min-width: 0;
-  }
-
-  .heart-action-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .heart-feedback-icon {
     display: block;
-    width: 18px;
-    height: 18px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.7;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+    width: 20px;
+    height: 20px;
+    fill: currentColor;
   }
 }
 .explicit-feedback {
@@ -2460,9 +2496,6 @@ onBeforeUnmount(() => {
   line-height: 1.6;
   font-size: 12px;
   color: var(--color-primary);
-}
-.explicit-feedback small {
-  color: var(--color-secondary);
 }
 
 .heart-action-button {
@@ -2542,25 +2575,29 @@ onBeforeUnmount(() => {
 
 .metrics {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 7px;
 
-  div {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 8px;
+  > div {
+    display: grid;
+    grid-template-rows: 1fr auto;
+    gap: 4px;
+    min-width: 0;
+    padding: 10px 8px 8px;
     border-radius: 9px;
-    background: var(--color-secondary-bg-for-transparent);
   }
 
   span {
     font-size: 11px;
-    opacity: 0.55;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    opacity: 0.64;
   }
 
   strong {
-    font-size: 14px;
+    font-size: 16px;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
   }
 }
 
@@ -2697,7 +2734,7 @@ onBeforeUnmount(() => {
 }
 
 .strategy-note {
-  margin-top: 6px;
+  margin: 0;
   padding: 9px 10px;
   border-radius: 8px;
   background: rgba(128, 128, 128, 0.1);

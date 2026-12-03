@@ -15,6 +15,9 @@ import { isAccountLoggedIn } from '../utils/auth'
 import { useI18n } from 'vue-i18n'
 import { getPlaylistDetail } from '../api/playlist'
 import { recentSongs } from '../api/discovery'
+import { NETEASE_LIKE_CHANGED, type NeteaseLikeChanged } from '../utils/heartModeAccount'
+import { capturePlaybackLikeStart } from '../utils/playbackFeedback'
+export { NETEASE_LIKE_CHANGED, type NeteaseLikeChanged } from '../utils/heartModeAccount'
 
 interface User {
   userId: number | null
@@ -133,16 +136,17 @@ export const useDataStore = defineStore(
      * 找不到可确认的喜欢歌单时保留旧缓存，不再把任意第一个普通歌单误当成喜欢歌单。
      */
     const fetchLikedPlaylist = async () => {
-      if (!user.value.userId) return false
+      const accountId = user.value.userId
+      if (!accountId) return false
 
       try {
         const res = await userPlaylist({
-          uid: user.value.userId,
+          uid: accountId,
           limit: 2000,
           timestamp: new Date().getTime()
         })
 
-        if (!Array.isArray(res?.playlist)) return false
+        if (user.value.userId !== accountId || !Array.isArray(res?.playlist)) return false
 
         liked.value.playlists = res.playlist
         const likedPlaylist = resolveLikedPlaylist(res.playlist)
@@ -167,11 +171,14 @@ export const useDataStore = defineStore(
      * 先重新验证喜欢歌单 ID，避免旧版本把普通歌单第一项持久化后继续污染红心状态。
      */
     const fetchLikedSongsFromPlaylist = async () => {
+      const accountId = user.value.userId
+      if (!accountId) return false
       await fetchLikedPlaylist()
-      if (!likedSongPlaylistID.value) return false
+      if (user.value.userId !== accountId || !likedSongPlaylistID.value) return false
 
       try {
         const result = await getPlaylistDetail(likedSongPlaylistID.value, true)
+        if (user.value.userId !== accountId) return false
         const trackIDs = result?.playlist?.trackIds
         if (!Array.isArray(trackIDs)) return false
 
@@ -191,12 +198,15 @@ export const useDataStore = defineStore(
      * 一个原本有大量红心的账号误判成 0 首喜欢歌曲。
      */
     const fetchLikedSongs = async () => {
-      if (!user.value.userId) return false
+      const accountId = user.value.userId
+      if (!accountId) return false
 
       await fetchLikedPlaylist()
 
       try {
-        const res = await userLikedSongsIDs(user.value.userId)
+        if (user.value.userId !== accountId) return false
+        const res = await userLikedSongsIDs(accountId)
+        if (user.value.userId !== accountId) return false
         if (Array.isArray(res?.ids) && res.ids.length > 0) {
           syncLikedSongs(res.ids)
           return true
@@ -207,6 +217,7 @@ export const useDataStore = defineStore(
         console.warn('[Data] 获取喜欢歌曲失败，改用喜欢歌单详情恢复：', error)
       }
 
+      if (user.value.userId !== accountId) return false
       return await fetchLikedSongsFromPlaylist()
     }
 
@@ -264,7 +275,8 @@ export const useDataStore = defineStore(
     const fetchPlayHistory = async () => {
       if (!isAccountLoggedIn()) return
 
-      const weekPromise = userPlayHistory({ uid: user.value.userId as number, type: 1 })
+      const accountId = user.value.userId as number
+      const weekPromise = userPlayHistory({ uid: accountId, type: 1 })
       const recentPromise = (async () => {
         const modernResult = await recentSongs(100)
         const hasModernList =
@@ -273,11 +285,13 @@ export const useDataStore = defineStore(
           Array.isArray(modernResult?.list)
         if (hasModernList) return modernResult
 
+        if (user.value.userId !== accountId) return null
         console.warn('[Data] 新版最近播放接口不可用，回退旧版全部记录')
-        return await userPlayHistory({ uid: user.value.userId as number, type: 0 })
+        return await userPlayHistory({ uid: accountId, type: 0 })
       })()
 
       const [weekResult, recentResult] = await Promise.all([weekPromise, recentPromise])
+      if (user.value.userId !== accountId) return
       const weekData = Array.isArray(weekResult?.weekData)
         ? weekResult.weekData.map(normalizeHistoryTrack).filter(Boolean)
         : []
@@ -311,19 +325,26 @@ export const useDataStore = defineStore(
         return
       }
 
+      const accountId = user.value.userId
+      if (!accountId) return
+      const playbackStartedAt = capturePlaybackLikeStart(accountId, id)
       const alreadyLiked = liked.value.songs.some((item) => sameTrackID(item, id))
       const like = !alreadyLiked
 
-      likeTrack({ id, like })
+      return likeTrack({ id, like })
         .then(() => {
+          if (user.value.userId !== accountId) return
           if (!like) {
             liked.value.songs = liked.value.songs.filter((item) => !sameTrackID(item, id))
           } else if (!liked.value.songs.some((item) => sameTrackID(item, id))) {
             liked.value.songs.push(id)
           }
+          window.dispatchEvent(new CustomEvent<NeteaseLikeChanged>(NETEASE_LIKE_CHANGED, {
+            detail: { accountId, trackId: id, liked: like, playbackStartedAt }
+          }))
         })
         .catch(() => {
-          showToast(t('toast.addFailed'))
+          if (user.value.userId === accountId) showToast(t('toast.addFailed'))
         })
     }
 
@@ -333,11 +354,14 @@ export const useDataStore = defineStore(
      * 每次加载前都重新验证喜欢歌单 ID，避免并发启动时旧 ID 抢先读取错误歌单。
      */
     const fetchLikedSongsWithDetails = async () => {
+      const accountId = user.value.userId
+      if (!accountId) return
       await fetchLikedPlaylist()
-      if (!likedSongPlaylistID.value) return
+      if (user.value.userId !== accountId || !likedSongPlaylistID.value) return
 
       try {
         const result = await getPlaylistDetail(likedSongPlaylistID.value, true)
+        if (user.value.userId !== accountId) return
         const trackIDs = result?.playlist?.trackIds
         if (!Array.isArray(trackIDs)) return
 
@@ -367,6 +391,7 @@ export const useDataStore = defineStore(
           const ids = candidateIDs.slice(offset, offset + PREVIEW_SIZE)
           try {
             const detailResult = await getTrackDetail(ids.join(','))
+            if (user.value.userId !== accountId) return
             if (!Array.isArray(detailResult?.songs)) continue
             for (const song of detailResult.songs) {
               const songID = Number(song?.id)
@@ -379,6 +404,7 @@ export const useDataStore = defineStore(
           }
         }
 
+        if (user.value.userId !== accountId) return
         liked.value.songsWithDetails = candidateIDs
           .map((id) => detailByID.get(id))
           .filter(Boolean)

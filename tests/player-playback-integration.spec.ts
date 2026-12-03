@@ -7,6 +7,8 @@ import Vue from '@vitejs/plugin-vue'
 import { createSvgIconsPlugin } from 'vite-plugin-svg-icons'
 import { buildSync } from 'esbuild'
 import { readLinuxAppProcessMemory } from '../src/main/linuxProcessMemory'
+import { getHeartModePresetProfile } from '../src/renderer/utils/heartModeProfile'
+import { scoreHeartModeCandidate } from '../src/renderer/utils/heartModeScorer'
 import { inspectFontLayout } from './helpers/fontLayoutAudit'
 
 let server: ViteDevServer
@@ -14,6 +16,8 @@ let directory: string
 let app: ElectronApplication
 let page: Page
 const errors: string[] = []
+let heartGate: Promise<void> | undefined
+let heartRequests = 0
 
 test.beforeAll(async () => {
   directory = mkdtempSync(join(tmpdir(), 'vutron-playback-'))
@@ -123,6 +127,8 @@ test.afterAll(async () => {
 })
 test.beforeEach(async () => {
   errors.length = 0
+  heartRequests = 0
+  heartGate = undefined
   const env = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
   app = await _electron.launch({ args: [join(directory, 'bootstrap.cjs'), '--no-sandbox'], env })
@@ -1683,18 +1689,31 @@ test('an unavailable paused resume clears old bytes without advancing or startin
   expect(errors).toEqual([])
 })
 
-test('heart assistant aligns four compact feedback actions and folds detailed recommendation explanations', async ({}, testInfo) => {
+test('heart assistant uses icon-only feedback buttons, read-only metric cards and folded explanations', async ({}, testInfo) => {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1124, 820))
   await page.goto(page.url() + '?ui=1')
   await page.route('**/netease/song/detail?*', (route) =>
     route.fulfill({
       json: {
         code: 200,
-        songs: [{ id: 101, name: 'Guardian', ar: [{ id: 201, name: 'Lindsey Stirling' }] }]
+        songs: [{ id: 101, name: '前前前世 (movie ver.)', ar: [{ id: 201, name: 'RADWIMPS' }] }]
       }
     })
   )
-  await page.evaluate(async () => {
+  const score = scoreHeartModeCandidate({
+    trackID: 1,
+    seedTrackID: 101,
+    sourceSeedID: 101,
+    originalRank: 1,
+    candidateCount: 11,
+    liked: false,
+    recentPlayed: false,
+    feedbackEntries: [],
+    profile: getHeartModePresetProfile('continuous'),
+    branchPreference: 0.5,
+    now: Date.now()
+  })
+  await page.evaluate(async (score) => {
     const probe = (window as any).playbackProbe
     probe.settings.general.language = 'zh'
     probe.language('zh')
@@ -1702,7 +1721,7 @@ test('heart assistant aligns four compact feedback actions and folds detailed re
     document.documentElement.dataset.accentTheme = 'rainbow'
     probe.heartProfile.setHeartModeCustomAlgorithmEnabled(true)
     const session = probe.heartSession.createHeartModeSession({
-      profile: probe.heartProfile.getHeartModePresetProfile('balanced'),
+      profile: probe.heartProfile.getHeartModePresetProfile('continuous'),
       seedIds: [101],
       playlistId: 10,
       sourceSeedByTrackID: { '1': 101 },
@@ -1715,23 +1734,14 @@ test('heart assistant aligns four compact feedback actions and folds detailed re
       originalRank: 1,
       finalRank: 1,
       likedAtRecommendation: false,
-      score: {
-        branchPreference: 0.5,
-        behavior: 0,
-        rankQuality: 0.9,
-        novelty: 1,
-        familiarity: 0,
-        repeatPenalty: 0,
-        recentPlayedPenalty: 0,
-        seedDiversity: 0,
-        total: 1
-      },
+      score,
       rerank: {
         artistViolation: false,
         seedViolation: false,
         movedForArtistSpacing: false,
-        movedForSeedSpacing: false,
-        familiarityDeferred: true
+        movedForSeedSpacing: true,
+        familiarityDeferred: true,
+        positionChanged: true
       },
       recommendedAt: Date.now()
     }
@@ -1744,50 +1754,63 @@ test('heart assistant aligns four compact feedback actions and folds detailed re
       dt: 20000
     }
     await probe.mountHeartAssistant()
-  })
+  }, score)
   await page.locator('.heart-mode-trigger').click()
   const panel = page.locator('.heart-mode-panel')
+  await expect(panel).toHaveCSS('scrollbar-width', 'none')
+  await expect(panel).toHaveCSS('overflow-y', 'auto')
   const actions = panel.locator('.actions > button')
+  const metrics = panel.locator('.metrics > div')
   await expect(actions).toHaveCount(4)
-  await expect(actions.nth(3).locator('span').last()).toHaveText('屏蔽管理')
-  await expect(actions.nth(3)).toHaveAttribute('title', '不想听？管理歌曲和歌手黑名单')
-  const boxes = await actions.evaluateAll((elements) =>
-    elements.map((el) => {
-      const r = el.getBoundingClientRect()
-      const style = getComputedStyle(el)
-      const icon = el.querySelector('svg')!.getBoundingClientRect()
-      const label = el.querySelector('.heart-action-label')!.getBoundingClientRect()
-      const content = el.querySelector('.heart-action-content')!.getBoundingClientRect()
-      return {
-        x: r.x, y: r.y, width: r.width, height: r.height,
-        shadow: style.boxShadow, border: style.borderWidth, fontSize: style.fontSize,
-        iconX: icon.x, labelX: label.x,
-        contentCenterOffset: content.x + content.width / 2 - (r.x + r.width / 2),
-        iconCenterOffset: icon.y + icon.height / 2 - (r.y + r.height / 2)
-      }
-    })
-  )
-  expect(boxes.every((b) => b.shadow.includes('inset') && b.border === '0px')).toBe(true)
-  expect(boxes.every((b) => b.fontSize === boxes[0].fontSize)).toBe(true)
-  expect(
-    boxes.every(
-      (b) => Math.abs(b.width - boxes[0].width) < 1 && Math.abs(b.height - boxes[0].height) < 1
+  const actionNames = ['多来点这种', '少来点这种', '跳远一点', '屏蔽管理']
+  for (const [index, name] of actionNames.entries()) {
+    const action = actions.nth(index)
+    await expect(action).toHaveAccessibleName(name)
+    await expect(action).toHaveAttribute(
+      'title',
+      index === 3 ? '不想听？管理歌曲和歌手黑名单' : name
     )
-  ).toBe(true)
-  expect(boxes[0].y).toBeCloseTo(boxes[1].y, 0)
-  expect(boxes[2].y).toBeCloseTo(boxes[3].y, 0)
-  expect(boxes[0].x).toBeCloseTo(boxes[2].x, 0)
-  expect(boxes[1].x).toBeCloseTo(boxes[3].x, 0)
-  expect(boxes[0].iconX).toBeCloseTo(boxes[2].iconX, 0)
-  expect(boxes[1].iconX).toBeCloseTo(boxes[3].iconX, 0)
-  expect(boxes[0].labelX).toBeCloseTo(boxes[2].labelX, 0)
-  expect(boxes[1].labelX).toBeCloseTo(boxes[3].labelX, 0)
-  expect(boxes.every((b) => Math.abs(b.iconCenterOffset) < 0.5)).toBe(true)
-  expect(boxes.every((b) => Math.abs(b.contentCenterOffset) < 0.5)).toBe(true)
-  expect(boxes[2].y).toBeGreaterThan(boxes[0].y + boxes[0].height)
+    await expect(action).toHaveText('')
+  }
+
+  const inEqualColumns = (elements: Element[]) => {
+    const boxes = elements.map((el) => el.getBoundingClientRect())
+    const row = elements[0].parentElement!.getBoundingClientRect()
+    const gap = boxes[1].left - boxes[0].right
+    return gap > 0 &&
+      Math.abs(boxes[0].left - row.left) < 1 &&
+      Math.abs(boxes[boxes.length - 1].right - row.right) < 1 &&
+      boxes.every((box, index) =>
+        Math.abs(box.width - boxes[0].width) < 1 &&
+        Math.abs(box.height - boxes[0].height) < 1 &&
+        Math.abs(box.y - boxes[0].y) < 1 &&
+        (index === 0 || Math.abs(box.left - boxes[index - 1].right - gap) < 1)
+      )
+  }
+
+  await expect(metrics).toHaveCount(3)
+  expect(await metrics.evaluateAll(inEqualColumns)).toBe(true)
+  expect(await actions.evaluateAll(inEqualColumns)).toBe(true)
+  expect(await actions.evaluateAll((elements) => elements.every((el) => {
+    const box = el.getBoundingClientRect()
+    const icon = el.querySelector('svg')!.getBoundingClientRect()
+    const shadow = getComputedStyle(el).boxShadow
+    return shadow.includes('0px -2px') &&
+      Math.abs(icon.x + icon.width / 2 - (box.x + box.width / 2)) < 0.5 &&
+      Math.abs(icon.y + icon.height / 2 - (box.y + box.height / 2)) < 0.5
+  }))).toBe(true)
+  expect(await metrics.evaluateAll((elements) => elements.every((el) =>
+    !el.matches('button, [role="button"], [tabindex]') &&
+    getComputedStyle(el).boxShadow.includes('0px 3px') &&
+    getComputedStyle(el.querySelector('span')!).color !== getComputedStyle(el.querySelector('strong')!).color
+  ))).toBe(true)
   const card = panel.locator('.reason-card')
-  await expect(card.locator('.source strong')).toHaveText('Guardian — Lindsey Stirling')
-  await expect(card.locator('.reason-summary')).toContainText('反馈较好')
+  await expect(card.locator('.source')).toHaveText(
+    '网易云以「前前前世 (movie ver.) — RADWIMPS」为种子返回此候选。'
+  )
+  await expect(card.locator('.reason-summary')).toHaveText(
+    '本地排序： 前面的候选因同分支间隔让位'
+  )
   await expect(card.locator('.reason-details')).not.toHaveAttribute('open', '')
   await expect(card.locator('ul')).not.toBeVisible()
   expect((await card.boundingBox())!.height).toBeLessThan(120)
@@ -1796,10 +1819,61 @@ test('heart assistant aligns four compact feedback actions and folds detailed re
     animations: 'disabled'
   })
   await card.locator('summary').click()
-  await expect(card.locator('li')).toHaveCount(4)
+  await expect(card.locator('li')).toHaveText([
+    '部分熟歌因比例限制让位',
+    '候选顺序加分',
+    '近期播放记录里未出现',
+    '本轮分支偏好加分'
+  ])
   await expect(card.locator('ul')).toBeVisible()
-  await expect(card.locator('small')).toContainText('不是歌曲的平台来源')
   await card.locator('summary').click()
+
+  await page.evaluate(() => {
+    const { heartSession } = (window as any).playbackProbe
+    const reason = heartSession.getHeartModeRecommendationReason(1)
+    heartSession.recordHeartModeRecommendationReasons([
+      { ...reason, rerank: { ...reason.rerank, positionChanged: false } }
+    ])
+  })
+  // Novelty's raw signal is 1 versus rank's 0.9, but rank contributes more points.
+  await expect(card.locator('.reason-summary')).toHaveText('本地排序： 候选顺序加分')
+  await expect(card.locator('ul')).not.toBeVisible()
+  await card.locator('summary').click()
+  await expect(card.locator('li')).toHaveText(['近期播放记录里未出现', '本轮分支偏好加分'])
+  await card.locator('summary').click()
+
+  await page.evaluate(() => {
+    const { heartSession } = (window as any).playbackProbe
+    const reason = heartSession.getHeartModeRecommendationReason(1)
+    reason.score.contributions = {
+      ...reason.score.contributions, rankQuality: 0, novelty: 0, branchPreference: 0,
+      familiarity: 0.4, likedPreference: 0.2
+    }
+    heartSession.recordHeartModeRecommendationReasons([reason])
+  })
+  await expect(card.locator('.reason-summary')).toHaveText('本地排序： 你听过这首歌，熟悉度加分')
+  await card.locator('summary').click()
+  await expect(card.locator('li')).toHaveText(['已加入喜欢'])
+  await card.locator('summary').click()
+
+  // Older snapshots used the familiarity contribution exclusively for red hearts.
+  await page.evaluate(() => {
+    const { heartSession } = (window as any).playbackProbe
+    const reason = heartSession.getHeartModeRecommendationReason(1)
+    delete reason.score.likedPreference
+    delete reason.score.contributions.likedPreference
+    heartSession.recordHeartModeRecommendationReasons([reason])
+  })
+  await expect(card.locator('.reason-summary')).toHaveText('本地排序： 已加入喜欢')
+
+  await page.evaluate(() => {
+    const { heartSession } = (window as any).playbackProbe
+    const reason = heartSession.getHeartModeRecommendationReason(1)
+    delete reason.score.contributions
+    heartSession.recordHeartModeRecommendationReasons([reason])
+  })
+  await expect(card.locator('.reason-summary')).toHaveText('本地排序： 按综合得分和队列规则排位。')
+  await expect(card.locator('.reason-details')).toHaveCount(0)
   await actions.nth(0).click()
   expect(
     await page.evaluate(
@@ -1809,7 +1883,34 @@ test('heart assistant aligns four compact feedback actions and folds detailed re
     )
   ).toBe(1)
   await actions.nth(3).click()
-  await expect(panel.locator('.blocklist-page')).toBeVisible()
+  const blocklist = panel.locator('.blocklist-page')
+  await expect(blocklist).toBeVisible()
+  const songAction = blocklist.getByRole('button', { name: '拉黑歌曲： Fixture song' })
+  const artistAction = blocklist.getByRole('button', { name: '拉黑歌手： Fixture artist' })
+  await expect(songAction.locator('svg')).toHaveAttribute('aria-hidden', 'true')
+  await expect(artistAction.locator('svg')).toHaveAttribute('aria-hidden', 'true')
+  await blocklist.screenshot({
+    path: testInfo.outputPath('heart-blocklist-actions.png'),
+    animations: 'disabled'
+  })
+  await songAction.click()
+  const unblockSong = blocklist.getByRole('button', { name: '解除歌曲拉黑： Fixture song' })
+  await expect(unblockSong).toHaveAttribute('aria-pressed', 'true')
+  await unblockSong.click()
+  await expect(songAction).toHaveAttribute('aria-pressed', 'false')
+  await artistAction.click()
+  const unblockArtist = blocklist.getByRole('button', { name: '解除歌手拉黑： Fixture artist' })
+  await expect(unblockArtist).toHaveAttribute('aria-pressed', 'true')
+  await unblockArtist.click()
+  await expect(artistAction).toHaveAttribute('aria-pressed', 'false')
+  await panel.getByRole('tab', { name: '说明', exact: true }).click()
+  const guide = panel.locator('.guide-page')
+  await expect(guide.locator('.strategy-note')).toHaveText(
+    '想多听或少听一点，可能只是当下的心情。前三个按钮只影响本轮的自动推荐。'
+  )
+  await expect(guide).toContainText('以后再推荐这首时，近期多次一致的反馈影响更大。')
+  await expect(guide).toContainText('少来点这种')
+  await expect(guide).toContainText('屏蔽管理可长期屏蔽单曲或歌手')
   await panel.locator('[role=tab]').first().click()
   await page.evaluate(() => {
     const probe = (window as any).playbackProbe
@@ -1817,6 +1918,11 @@ test('heart assistant aligns four compact feedback actions and folds detailed re
     document.body.dataset.theme = 'dark'
   })
   await expect(page.locator('.heart-mode-assistant')).toHaveClass(/is-dark/)
+  await expect(actions.first()).toHaveCSS('color', 'rgb(32, 36, 42)')
+  await panel.locator('.metrics').screenshot({
+    path: testInfo.outputPath('heart-metric-cards-dark.png'),
+    animations: 'disabled'
+  })
   await panel.screenshot({
     path: testInfo.outputPath('heart-compact-dark.png'),
     animations: 'disabled'
@@ -1829,6 +1935,564 @@ test('heart assistant aligns four compact feedback actions and folds detailed re
       return !!box && box.x >= 0 && box.x + box.width <= width
     })
     .toBe(true)
-  await expect(actions).toHaveCount(4)
+  expect(await actions.evaluateAll(inEqualColumns)).toBe(true)
+  expect(await metrics.evaluateAll(inEqualColumns)).toBe(true)
+  await panel.getByRole('tab', { name: '设置', exact: true }).click()
+  const chips = panel.locator('.profile-summary > span')
+  for (const width of [360, 1124]) {
+    await app.evaluate(
+      ({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, 740),
+      width
+    )
+    await expect.poll(() => page.evaluate(() => innerWidth > 680)).toBe(width > 680)
+    await expect(chips).toHaveCount(4)
+    await expect
+      .poll(() =>
+        chips.evaluateAll((elements) => {
+          const boxes = elements.map((element) => element.getBoundingClientRect())
+          const gap = boxes[1].left - boxes[0].right
+          return gap > 0 && boxes.every((box, index) =>
+            Math.abs(box.width - boxes[0].width) < 1 &&
+            Math.abs(box.height - boxes[0].height) < 1 &&
+            Math.abs(box.top - boxes[0].top) < 1 &&
+            elements[index].scrollWidth <= elements[index].clientWidth &&
+            (index === 0 || Math.abs(box.left - boxes[index - 1].right - gap) < 1)
+          )
+        })
+      )
+      .toBe(true)
+  }
+  const profileSettings = panel.locator('.profile-settings')
+  await expect(profileSettings.locator('.algorithm-toggle-row small')).toHaveCSS('font-size', '16px')
+  await expect(profileSettings.locator('.profile-description > p')).toHaveCSS('font-size', '16px')
+  await expect(profileSettings.locator('.seed-concept > p')).toHaveCSS('font-size', '16px')
+  const headings = profileSettings.locator(
+    '.algorithm-toggle-row strong, .profile-field > strong, .profile-description > strong, .seed-concept > strong'
+  )
+  await expect(headings).toHaveCount(4)
+  for (const heading of await headings.all()) {
+    await expect(heading).toHaveCSS('font-size', '18px')
+  }
+  await page.locator('#app').evaluate((el) => el.style.setProperty('--app-global-font-size', '20px'))
+  await expect(profileSettings.locator('.algorithm-toggle-row small')).toHaveCSS('font-size', '20px')
+  for (const heading of await headings.all()) {
+    await expect(heading).toHaveCSS('font-size', '22.5px')
+  }
+  await page.locator('#app').evaluate((el) => el.style.removeProperty('--app-global-font-size'))
+  await profileSettings.screenshot({
+    path: testInfo.outputPath('heart-settings-type.png'),
+    animations: 'disabled'
+  })
+  await panel.locator('.profile-summary').screenshot({
+    path: testInfo.outputPath('heart-profile-single-row.png'),
+    animations: 'disabled'
+  })
+  expect(errors).toEqual([])
+})
+
+const fixtureSeedArtist = (id: number) => (id === 504 ? 2 : 1)
+const mockHeartMode = (
+  hasCandidates: (batch: number) => boolean | Promise<boolean> = () => true,
+  missingArtists = false
+) =>
+  page.route('**/netease/**', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/playlist/detail') && url.searchParams.get('id') === '777') {
+      await route.fulfill({
+        json: {
+          code: 200,
+          playlist: {
+            trackIds: [501, 502, 503, 504].map((id) => ({ id })),
+            tracks: [501, 502, 503, 504].map((id) => ({ id, ar: [{ id: fixtureSeedArtist(id) }] }))
+          }
+        }
+      })
+      return
+    }
+    if (
+      url.pathname.endsWith('/playmode/intelligence/list') &&
+      url.searchParams.get('pid') === '777'
+    ) {
+      const branch = Number(url.searchParams.get('id'))
+      const batch = ++heartRequests
+      await heartGate
+      const ids = (await hasCandidates(batch))
+        ? [600, ...Array.from({ length: 29 }, (_, index) => 10000 + batch * 30 + index)]
+        : []
+      await route.fulfill({
+        json: {
+          code: 200,
+          data: ids.map((id, index) => ({
+            id,
+            songInfo: {
+              id,
+              ar: missingArtists ? [] : [{ id: branch * 100 + index }],
+              al: { id: branch }
+            }
+          }))
+        }
+      })
+      return
+    }
+    await route.fallback()
+  })
+
+test('heart mode starts before the slow branch, honors manual queue and immediately steers automatic recommendations', async () => {
+  await mockHeartMode()
+  let release!: () => void
+  heartGate = new Promise<void>((resolve) => { release = resolve })
+  try {
+    await page.evaluate(() => { void (window as any).playbackProbe.startHeartFixture(2) })
+    await expect.poll(() => heartRequests).toBe(2)
+    await expect.poll(playing).toBe(true)
+    const seed = await trackId()
+    expect([501, 502, 503, 504]).toContain(seed)
+    expect(await page.evaluate(() => (window as any).playbackProbe.player.list.length)).toBe(1)
+    release()
+    await expect.poll(() => page.evaluate(() => (window as any).playbackProbe.player.list.length)).toBe(12)
+
+    const result = await page.evaluate(() => {
+      const { player, heartSession } = (window as any).playbackProbe
+      const session = heartSession.getCurrentHeartModeSession()
+      const track = player.currentTrack.id
+      player.addTrackToPlayNext([901, 902])
+      player.list.splice(2, 0, 903)
+      heartSession.boostHeartModeCurrentBranch(track)
+      const moreSeed = session.sourceSeedByTrackID[player.list[1]]
+      heartSession.reduceHeartModeCurrentBranch(track)
+      const lessSeed = session.sourceSeedByTrackID[player.list[1]]
+      const origins = session.originsByTrackID[600]
+      const history = (window as any).playbackProbe.getHeartModeHistory()
+      return {
+        track, moreSeed, lessSeed, origins,
+        manual: [...player._playNextList],
+        manualSlot: player.list[2],
+        current: player.currentTrack.id,
+        history
+      }
+    })
+    expect(result.moreSeed).toBe(seed)
+    expect(result.lessSeed).not.toBe(seed)
+    expect(result.origins).toHaveLength(2)
+    expect(result.origins.every(({ rank }: { rank: number }) => rank === 0)).toBe(true)
+    expect(result.manual).toEqual([901, 902])
+    expect(result.manualSlot).toBe(903)
+    expect(result.current).toBe(seed)
+    expect(result.history.map(({ id }: { id: number }) => id)).toEqual([seed])
+    await page.evaluate(() => (window as any).playbackProbe.player._playNextTrack(false))
+    await expect.poll(trackId).toBe(901)
+    const selected = await page.evaluate(async () => {
+      const { player, heartSession } = (window as any).playbackProbe
+      const session = heartSession.getCurrentHeartModeSession()
+      const id = player.list[player.heartModeQueueStart()]
+      await player.playQueuedHeartModeTrack(id, false)
+      return { id, manual: [...player._playNextList], sameSession: session === heartSession.getCurrentHeartModeSession() }
+    })
+    await expect.poll(trackId).toBe(selected.id)
+    expect(selected.manual).toEqual([902])
+    expect(selected.sameSession).toBe(true)
+    expect(errors).toEqual([])
+  } finally {
+    release()
+  }
+})
+
+test('heart mode fills the next automatic slot before a slow branch and keeps manual entries on restart', async () => {
+  let release!: () => void
+  const slow = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await mockHeartMode(async (batch) => {
+    if (batch === 2) await slow
+    return true
+  })
+  try {
+    await page.evaluate(() => {
+      const probe = (window as any).playbackProbe
+      probe.player.addTrackToPlayNext([901, 902])
+      ;(window as any).heartStarted = probe.startHeartFixture(2)
+    })
+    await expect.poll(() => heartRequests).toBe(2)
+    await expect
+      .poll(() => page.evaluate(() => (window as any).playbackProbe.player.list.length))
+      .toBe(2)
+    const early = await page.evaluate(() => {
+      const { player, heartSession } = (window as any).playbackProbe
+      return {
+        next: player.list[1],
+        manual: [...player._playNextList],
+        seeds: [...heartSession.getCurrentHeartModeSession().seedIds]
+      }
+    })
+    expect(early.manual).toEqual([901, 902])
+    expect(new Set(early.seeds.map(fixtureSeedArtist)).size).toBe(2)
+    release()
+    await page.evaluate(() => (window as any).heartStarted)
+    const completed = await page.evaluate(() => {
+      const { player, heartSession } = (window as any).playbackProbe
+      return {
+        list: [...player.list],
+        manual: [...player._playNextList],
+        origins: heartSession.getCurrentHeartModeSession().originsByTrackID[600]
+      }
+    })
+    expect(completed.list).toHaveLength(12)
+    expect(completed.list[1]).toBe(early.next)
+    expect(completed.manual).toEqual(early.manual)
+    expect(completed.origins).toHaveLength(2)
+    await page.evaluate(() => (window as any).playbackProbe.startHeartFixture(2))
+    expect(
+      await page.evaluate(() => [...(window as any).playbackProbe.player._playNextList])
+    ).toEqual(early.manual)
+    await page.evaluate(() => (window as any).playbackProbe.player._playNextTrack(false))
+    await expect.poll(trackId).toBe(901)
+  } finally {
+    release()
+  }
+})
+
+test('heart mode keeps supplying fast-branch candidates while the listener advances', async () => {
+  let release!: () => void
+  const slow = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await mockHeartMode(async (batch) => {
+    if (batch === 2) await slow
+    return true
+  })
+  try {
+    await page.evaluate(() => {
+      ;(window as any).heartStarted = (window as any).playbackProbe.startHeartFixture(2)
+    })
+    await expect
+      .poll(() => page.evaluate(() => (window as any).playbackProbe.player.list.length))
+      .toBe(2)
+    for (let index = 1; index <= 3; index++) {
+      await page.evaluate(() => (window as any).playbackProbe.player._playNextTrack(false))
+      await expect
+        .poll(() => page.evaluate(() => (window as any).playbackProbe.player.list.length))
+        .toBe(index + 2)
+    }
+    const before = await page.evaluate(() => [...(window as any).playbackProbe.player.list])
+    expect(heartRequests).toBe(2)
+    release()
+    await page.evaluate(() => (window as any).heartStarted)
+    expect(
+      await page.evaluate(
+        (count) => (window as any).playbackProbe.player.list.slice(0, count),
+        before.length
+      )
+    ).toEqual(before)
+  } finally {
+    release()
+  }
+})
+
+test('heart mode refills a stranded queue after reconnection and coalesces repeated online events', async () => {
+  let connected = false
+  let release!: () => void
+  const slow = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await mockHeartMode(async () => {
+    if (!connected) return false
+    await slow
+    return true
+  })
+  try {
+    await page.evaluate(() => (window as any).playbackProbe.startHeartFixture(1))
+    expect(await page.evaluate(() => (window as any).playbackProbe.player.list.length)).toBe(1)
+    const before = heartRequests
+    connected = true
+    await page.evaluate(() => {
+      for (let i = 0; i < 3; i++) window.dispatchEvent(new Event('online'))
+    })
+    await expect.poll(() => heartRequests).toBe(before + 1)
+    release()
+    await expect
+      .poll(() => page.evaluate(() => (window as any).playbackProbe.player.list.length))
+      .toBe(9)
+    expect(heartRequests).toBe(before + 1)
+    expect(errors).toEqual([])
+  } finally {
+    release()
+  }
+})
+
+test('heart mode refills on upstream failure followed by a healthy API response while the device stays online', async () => {
+  let upstreamReady = false
+  let probeStatus = 200
+  await mockHeartMode(() => upstreamReady)
+  await page.route('**/netease/search/hot/detail?*', (route) =>
+    route.fulfill({ status: probeStatus, json: { code: probeStatus } })
+  )
+  const probe = () => page.evaluate(() => (window as any).playbackProbe.probeNeteaseNetwork())
+  await page.evaluate(() => (window as any).playbackProbe.startHeartFixture(1))
+  const before = heartRequests
+  expect((await probe()).ok).toBe(true)
+  expect(heartRequests).toBe(before)
+  probeStatus = 502
+  expect((await probe()).ok).toBe(false)
+  expect(heartRequests).toBe(before)
+  upstreamReady = true
+  probeStatus = 200
+  expect((await probe()).ok).toBe(true)
+  await expect.poll(() => page.evaluate(() => (window as any).playbackProbe.player.list.length)).toBe(9)
+  expect((await probe()).ok).toBe(true)
+  expect(heartRequests).toBe(before + 1)
+})
+
+test('heart mode only queues candidates with verified artist IDs when an artist is blocked', async () => {
+  let detailsAvailable = false
+  const checkedBatches: number[][] = []
+  await mockHeartMode(() => true, true)
+  await page.route('**/netease/song/detail?*', async (route) => {
+    const ids = (new URL(route.request().url()).searchParams.get('ids') ?? '')
+      .split(',')
+      .map(Number)
+    if (!ids.some((id) => id >= 600)) return route.fallback()
+    checkedBatches.push(ids)
+    const songs = detailsAvailable
+      ? ids.map((id) => ({ id, ar: [{ id: id === 600 ? 987 : 888 }], al: { id: 55 } }))
+      : []
+    await route.fulfill({ json: { code: 200, songs } })
+  })
+  await page.evaluate(async () => {
+    const probe = (window as any).playbackProbe
+    probe.blocklist.blockArtist({ id: 987, name: 'blocked artist' }, { type: 'online' })
+    await probe.startHeartFixture(1)
+  })
+  const state = () =>
+    page.evaluate(() => {
+      const { player, heartSession } = (window as any).playbackProbe
+      return {
+        queue: [...player.list],
+        pending: [...heartSession.getCurrentHeartModeSession().pendingTrackIDs]
+      }
+    })
+  const before = await state()
+  expect(before.queue).toHaveLength(1)
+  expect(before.pending).toHaveLength(30)
+  const requestsBefore = heartRequests
+  checkedBatches.length = 0
+  detailsAvailable = true
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect.poll(async () => (await state()).queue.length).toBe(9)
+  const after = await state()
+  expect(after.queue).not.toContain(600)
+  expect(after.pending).not.toContain(600)
+  expect(heartRequests).toBe(requestsBefore)
+  expect(checkedBatches).toHaveLength(1)
+  expect(checkedBatches[0].length).toBeLessThanOrEqual(25)
+})
+
+test('heart mode advances when the opening seed is unavailable before recommendations arrive', async () => {
+  await mockHeartMode()
+  for (const id of [501, 502, 503, 504]) await setMode(id, 'unavailable')
+  let release!: () => void
+  heartGate = new Promise<void>((resolve) => { release = resolve })
+  try {
+    await page.evaluate(() => { void (window as any).playbackProbe.startHeartFixture(2) })
+    await expect.poll(() => heartRequests).toBe(2)
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).playbackProbe.player.playbackRecovery.phase
+    )).toBe('failed')
+    const failedSeed = await trackId()
+    release()
+    await expect.poll(playing).toBe(true)
+    expect(await trackId()).not.toBe(failedSeed)
+    const history = await page.evaluate(() =>
+      (window as any).playbackProbe.getHeartModeHistory()
+    )
+    expect(history.map(({ id }: { id: number }) => id)).not.toContain(failedSeed)
+    expect(errors).toEqual([])
+  } finally {
+    release()
+  }
+})
+
+test('heart mode discards a slow refill after switching playlists, accounts, or sessions', async () => {
+  await mockHeartMode()
+  for (const change of ['playlist', 'account', 'restart']) {
+    let release!: () => void
+    heartGate = new Promise<void>((resolve) => { release = resolve })
+    const before = heartRequests
+    try {
+      await page.evaluate(() => {
+        const win = window as any
+        win.oldHeartStart = win.playbackProbe.startHeartFixture(2)
+      })
+      await expect.poll(() => heartRequests).toBe(before + 2)
+      await expect.poll(playing).toBe(true)
+      if (change === 'account') {
+        await page.evaluate(() => { (window as any).playbackProbe.data.user.userId = 999 })
+      } else if (change === 'playlist') {
+        await play([904, 905])
+      } else {
+        heartGate = undefined
+        await page.evaluate(() => (window as any).playbackProbe.startHeartFixture(2))
+      }
+      const state = () => page.evaluate(() => {
+        const { player, heartSession } = (window as any).playbackProbe
+        return { list: [...player.list], sessionId: heartSession.getCurrentHeartModeSession()?.id ?? null }
+      })
+      const afterSwitch = await state()
+      release()
+      await page.evaluate(() => (window as any).oldHeartStart)
+      expect(await state()).toEqual(afterSwitch)
+      if (change === 'restart') {
+        expect(afterSwitch.list).toHaveLength(12)
+        expect(afterSwitch.sessionId).toBeTruthy()
+      } else {
+        expect(afterSwitch.sessionId).toBeNull()
+        expect(afterSwitch.list).toHaveLength(change === 'account' ? 1 : 2)
+      }
+    } finally {
+      release()
+      await page.reload()
+      await page.waitForFunction(() => (window as any).playbackProbe?.player)
+    }
+  }
+  expect(errors).toEqual([])
+})
+
+test('heart mode rotates a seed on exploration and bounds retained state across 600 queued tracks', async ({}, testInfo) => {
+  test.setTimeout(90000)
+  await mockHeartMode()
+  await page.evaluate(() => (window as any).playbackProbe.startHeartFixture(1))
+  await expect.poll(playing).toBe(true)
+  const seed = await trackId()
+  await page.evaluate(() => {
+    const { player, heartSession } = (window as any).playbackProbe
+    heartSession.steerHeartModeFurther(player.currentTrack.id)
+  })
+  await expect.poll(() => heartRequests).toBe(2)
+  await expect.poll(() => page.evaluate(() => {
+    const { player, heartSession } = (window as any).playbackProbe
+    return heartSession.getCurrentHeartModeSession().sourceSeedByTrackID[player.list[1]]
+  })).not.toBe(seed)
+
+  const cdp = await page.context().newCDPSession(page)
+  const samples = []
+  for (let windowIndex = 0; windowIndex <= 4; windowIndex++) {
+    if (windowIndex > 0) {
+      // Drive the production refill watcher past its low-water mark. Every fifth
+      // refill also runs a real media transition through the player store.
+      await page.evaluate(async () => {
+        const { player } = (window as any).playbackProbe
+        const until = async (ready: () => boolean) => {
+          const deadline = performance.now() + 6000
+          while (!ready()) {
+            if (performance.now() >= deadline) throw new Error('rolling queue did not refill')
+            await new Promise((resolve) => setTimeout(resolve, 10))
+          }
+        }
+        for (let i = 0; i < 20; i++) {
+          player.currentTrackIndex = player.list.length - 3
+          if (i % 5 === 0) await player._playNextTrack(false)
+          await until(() => player.list.length - player.heartModeQueueStart() >= 8)
+        }
+      })
+    }
+    await cdp.send('HeapProfiler.collectGarbage')
+    const retained = await page.evaluate(() => {
+      const { player, heartSession, contextCount } = (window as any).playbackProbe
+      const session = heartSession.getCurrentHeartModeSession()
+      return {
+        queue: player.list.length,
+        reasons: Object.keys(session.recommendationReasons).length,
+        origins: Object.keys(session.originsByTrackID).length,
+        sources: Object.keys(session.sourceSeedByTrackID).length,
+        bytes: localStorage.getItem(heartSession.HEART_MODE_SESSION_KEY)?.length,
+        contexts: contextCount()
+      }
+    })
+    const heap = await cdp.send('Runtime.getHeapUsage')
+    const processMemory = await app.evaluate(({ app }) => ({
+      pid: process.pid,
+      pids: app.getAppMetrics().map((entry) => entry.pid)
+    }))
+    const memory = readLinuxAppProcessMemory(processMemory.pid, processMemory.pids)
+    samples.push({ windowIndex, retained, heap, memory })
+    expect(retained.queue).toBeLessThanOrEqual(115)
+    expect(retained.reasons).toBeLessThanOrEqual(315)
+    expect(retained.origins).toBeLessThanOrEqual(500)
+    expect(retained.sources).toBeLessThanOrEqual(500)
+    expect(retained.bytes).toBeLessThan(400_000)
+    expect(retained.contexts).toBe(1)
+  }
+  expect(heartRequests).toBeGreaterThan(20)
+  const memoryPath = testInfo.outputPath('heart-mode-memory.json')
+  writeFileSync(memoryPath, JSON.stringify(samples, null, 2))
+  await testInfo.attach('heart-mode-memory', { path: memoryPath, contentType: 'application/json' })
+  expect(errors).toEqual([])
+})
+
+test('confirmed heart changes update the active recommendation and real play feedback; failed writes stay neutral', async () => {
+  await mockHeartMode()
+  let reply: number | null = 200
+  await page.route(/\/netease\/like(?:\/v1)?\?/, (route) =>
+    route.fulfill({ status: 200, json: reply === null ? {} : { code: reply } })
+  )
+  await page.evaluate(() => {
+    localStorage.setItem('cookie-MUSIC_U', 'isolated-test-account')
+    return (window as any).playbackProbe.startHeartFixture(1)
+  })
+  await expect.poll(playing).toBe(true)
+  const target = await page.evaluate(() => (window as any).playbackProbe.player.list[2] as number)
+  const toggle = () => page.evaluate((id) => (window as any).playbackProbe.data.likeATrack(id), target)
+  const reranked = () => page.evaluate((id) => {
+    const { player, heartSession, data } = (window as any).playbackProbe
+    heartSession.boostHeartModeCurrentBranch(player.currentTrack.id)
+    return {
+      liked: data.liked.songs.includes(id),
+      snapshot: heartSession.getCurrentHeartModeSession().recommendationReasons[id]?.likedAtRecommendation
+    }
+  }, target)
+
+  await toggle()
+  expect(await reranked()).toEqual({ liked: true, snapshot: true })
+  await toggle()
+  expect(await reranked()).toEqual({ liked: false, snapshot: false })
+  for (const invalid of [500, null]) {
+    reply = invalid
+    await toggle()
+    expect(await reranked()).toEqual({ liked: false, snapshot: false })
+  }
+
+  reply = 200
+  await page.evaluate((id) => (window as any).playbackProbe.player.playQueuedHeartModeTrack(id), target)
+  await expect.poll(trackId).toBe(target)
+  await expect.poll(() => page.evaluate(() => (window as any).vutronmusic.progress)).toBeGreaterThan(0.4)
+  await toggle()
+  await page.evaluate(() => (window as any).playbackProbe.player._playNextTrack())
+  await expect.poll(trackId).not.toBe(target)
+  const evidence = await page.evaluate((id) =>
+    JSON.parse(localStorage.getItem('vutronmusic-playback-feedback-v1:account:101') || '[]')
+      .find((entry: { trackId: number }) => entry.trackId === id), target)
+  expect(evidence).toMatchObject({ likedDuringPlayback: true, likedAtEnd: true })
+  expect(evidence.activeListenSeconds).toBeGreaterThan(0)
+  const { aggregateTrackFeedbackScore } = await import('../src/renderer/utils/heartModeScorer')
+  expect(aggregateTrackFeedbackScore(target, [evidence])).toBeGreaterThan(0)
+
+  // A late success from the previous account must not add a heart to the new account.
+  let release!: () => void
+  let received!: () => void
+  const pending = new Promise<void>((resolve) => { release = resolve })
+  const receivedRequest = new Promise<void>((resolve) => { received = resolve })
+  await page.route(/\/netease\/like\/v1\?/, async (route) => {
+    received()
+    await pending
+    await route.fulfill({ json: { code: 200 } })
+  })
+  const write = page.evaluate(() => (window as any).playbackProbe.data.likeATrack(8181))
+  try {
+    await receivedRequest
+    await page.evaluate(() => { (window as any).playbackProbe.data.user.userId = 202 })
+  } finally {
+    release()
+  }
+  await write
+  expect(await page.evaluate(() => (window as any).playbackProbe.data.liked.songs.includes(8181))).toBe(false)
   expect(errors).toEqual([])
 })

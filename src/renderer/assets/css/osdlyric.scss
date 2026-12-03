@@ -163,7 +163,7 @@ body,
 }
 
 #main.compact-mode:not(.is-lock) .compact-control-grid {
-  inset: var(--resize-edge-size);
+  --compact-control-inset: var(--resize-edge-size);
   pointer-events: auto;
 }
 

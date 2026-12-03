@@ -115,6 +115,8 @@ test('zoomed popover controls do not create hover overflow or move during live u
   await page.evaluate(() => document.documentElement.setAttribute('data-accent-theme', 'rainbow'))
   await page.locator('.network-button').click()
   const panel = page.locator('.network-panel')
+  await expect(panel).toHaveCSS('scrollbar-width', 'none')
+  await expect(panel).toHaveCSS('overflow-y', 'auto')
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('DOM.enable')
   await cdp.send('CSS.enable')
@@ -209,6 +211,13 @@ test('zoomed popover controls do not create hover overflow or move during live u
   await cdp.detach()
   await page.keyboard.press('Escape')
   await expect(panel).toHaveCount(0)
+  const trigger = page.locator('.network-button')
+  await trigger.click()
+  const closeButton = panel.getByRole('button', { name: '关闭运行状态' })
+  await expect(closeButton).toHaveText('×')
+  await closeButton.click()
+  await expect(panel).toHaveCount(0)
+  await expect(trigger).toBeFocused()
   // Navigation tooltips still work outside the panel.
   await page.locator('.side-nav > button[data-tip]').first().hover()
   expect(

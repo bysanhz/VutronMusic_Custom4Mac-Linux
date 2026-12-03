@@ -2,17 +2,23 @@ import type { HeartModeProfile } from './heartModeProfile'
 import type { HeartModeHistoryEntry } from './heartModeHistory'
 import { calculateHeartModeRepeatPenalty } from './heartModeHistory'
 import type { PlaybackFeedback } from './playbackFeedback'
-import { scorePlaybackFeedback } from './playbackFeedback'
+import { isMeaningfulPlayback, scorePlaybackFeedback } from './playbackFeedback'
 
-export type HeartModeScoreBreakdown = {
+type HeartModeScoreContributions = {
   rankQuality: number
   novelty: number
   familiarity: number
+  likedPreference?: number // Absent from snapshots created before likes and familiarity were separated.
   behavior: number
-  repeatPenalty: number
-  recentPlayedPenalty: number
   seedDiversity: number
   branchPreference: number
+}
+
+export type HeartModeScoreBreakdown = HeartModeScoreContributions & {
+  repeatPenalty: number
+  recentPlayedPenalty: number
+  // Older recommendation snapshots only stored unweighted signals.
+  contributions?: HeartModeScoreContributions
   total: number
 }
 
@@ -32,6 +38,8 @@ export type HeartModeScorerOptions = {
   feedbackEntries: PlaybackFeedback[]
   profile: HeartModeProfile
   candidateSeedByTrackID?: Map<number, number> | Record<string, number>
+  upstreamRankByTrackID?: ReadonlyMap<number, number>
+  upstreamRankCount?: number
   branchScoreBySeedID?: Map<number, number> | Record<string, number>
   pinSeedFirst?: boolean
   targetCount?: number
@@ -85,53 +93,41 @@ const resolveBranchScore = (
   return Number.isFinite(score) ? clamp(score, -1, 1) : 0
 }
 
-/**
- * 汇总某首歌曲的历史行为反馈，输出 -1..1。
- *
- * 只使用 Phase 1 已定义为有效偏好的事件：
- * - 快速/中途跳过为负；
- * - 高完播、自然结束、播放中主动点赞为正；
- * - app-close / playback-error / queue-replaced 等生命周期事件为 null，不参与。
- *
- * 越新的反馈权重越高，45 天为指数半衰期。
- */
+// Two effective listens on different days, or three on one day, establish familiarity.
+export const isFamiliarHeartModeTrack = (familiarity: number): boolean => familiarity >= 0.5
+
+const getTrackFamiliarity = (trackID: number, feedbackEntries: PlaybackFeedback[]): number => {
+  let listens = 0
+  const days = new Set<string>()
+  for (const entry of feedbackEntries) {
+    if (entry.trackId !== trackID || !isMeaningfulPlayback(entry)) continue
+    listens++
+    days.add(new Date(entry.playedAt).toDateString())
+  }
+  return clamp01((listens + Math.max(0, days.size - 1)) / 6)
+}
+
+/** A neutral prior lets a single observation expire and repeated agreement gain confidence. */
 export const aggregateTrackFeedbackScore = (
   trackID: number,
   feedbackEntries: PlaybackFeedback[],
   now = Date.now()
 ): number => {
   let weightedScore = 0
-  let totalWeight = 0
+  let totalWeight = 1
 
   for (const feedback of feedbackEntries) {
     if (Number(feedback.trackId) !== Number(trackID)) continue
-
     const score = scorePlaybackFeedback(feedback)
     if (score === null) continue
-
-    const ageMs = Math.max(0, now - Number(feedback.playedAt || now))
+    const ageMs = Math.max(0, now - feedback.playedAt)
     const recencyWeight = Math.pow(0.5, ageMs / FEEDBACK_HALF_LIFE_MS)
-    weightedScore += score * recencyWeight
+    weightedScore += clamp(score / 4, -1, 1) * recencyWeight
     totalWeight += recencyWeight
   }
-
-  if (totalWeight <= 0) return 0
-
-  // Phase 1 的强负反馈基线是 -4，因此以 4 归一化：
-  // quick skip -> -1，natural end -> +0.5，主动点赞可达到 +1。
-  return clamp(weightedScore / totalWeight / 4, -1, 1)
+  return weightedScore / totalWeight
 }
 
-/**
- * 计算一个候选的可解释分数。
- *
- * Phase 3 只改变候选排序，不做 Phase 4 的艺人/专辑邻接重排：
- * - NetEase rank 仍作为质量先验；
- * - novelty/familiarity 由 Profile 控制；
- * - behavior 来自真实播放反馈；
- * - history 使用连续时间衰减，而不是固定 14 天硬过滤；
- * - diversity 在本阶段只给“非主 seed 分支”一个轻量奖励。
- */
 export const scoreHeartModeCandidate = ({
   trackID,
   originalRank,
@@ -169,7 +165,8 @@ export const scoreHeartModeCandidate = ({
 
   // “最近听过但没点赞”不是 dislike；这里只降低“新鲜度”，不附加未点赞惩罚。
   const novelty = recentPlayed ? 0 : 1
-  const familiarity = liked ? 1 : 0
+  const familiarity = getTrackFamiliarity(trackID, feedbackEntries)
+  const likedPreference = liked ? 1 : 0
   const behavior = aggregateTrackFeedbackScore(trackID, feedbackEntries, now)
 
   const repeatPenalty = historyEntry
@@ -188,8 +185,6 @@ export const scoreHeartModeCandidate = ({
 
   const rankWeight = 1.4
   const noveltyWeight = 0.35 + 1.65 * noveltyLevel
-  // 熟悉度仍可作为轻量单曲先验，但 Phase 4 最终队列还会按 profile.familiarity
-  // 控制“已喜欢歌曲”占比，避免多 seed 候选池扩大后熟悉歌曲集体挤入前列。
   const familiarityWeight = 0.45 * familiarityLevel
   const behaviorWeight = 1.3
 
@@ -206,13 +201,17 @@ export const scoreHeartModeCandidate = ({
   // 但不会压过极强的 NetEase rank / novelty / history 信号。
   const branchPreferenceWeight = 0.9
 
+  const contributions = {
+    rankQuality: rankWeight * rankQuality,
+    novelty: noveltyWeight * novelty,
+    familiarity: familiarityWeight * familiarity,
+    likedPreference: 0.2 * likedPreference,
+    behavior: behaviorWeight * behavior,
+    seedDiversity: seedDiversityWeight * seedDiversity,
+    branchPreference: branchPreferenceWeight * normalizedBranchPreference
+  }
   const total =
-    rankWeight * rankQuality +
-    noveltyWeight * novelty +
-    familiarityWeight * familiarity +
-    behaviorWeight * behavior +
-    seedDiversityWeight * seedDiversity +
-    branchPreferenceWeight * normalizedBranchPreference -
+    Object.values(contributions).reduce((sum, contribution) => sum + contribution, 0) -
     repeatWeight * repeatPenalty -
     recentPlayedWeight * recentPlayedPenalty
 
@@ -220,11 +219,13 @@ export const scoreHeartModeCandidate = ({
     rankQuality,
     novelty,
     familiarity,
+    likedPreference,
     behavior,
     repeatPenalty,
     recentPlayedPenalty,
     seedDiversity,
     branchPreference: normalizedBranchPreference,
+    contributions,
     total
   }
 }
@@ -244,6 +245,8 @@ export const rankHeartModeCandidatesWithScores = ({
   profile,
   candidateSeedByTrackID,
   branchScoreBySeedID,
+  upstreamRankByTrackID,
+  upstreamRankCount = 30,
   pinSeedFirst = true,
   targetCount = 30,
   now = Date.now()
@@ -263,6 +266,14 @@ export const rankHeartModeCandidatesWithScores = ({
     }
   }
 
+  const feedbackByTrackID = new Map<number, PlaybackFeedback[]>()
+  for (const feedback of feedbackEntries) {
+    const id = Number(feedback.trackId)
+    const entries = feedbackByTrackID.get(id)
+    if (entries) entries.push(feedback)
+    else feedbackByTrackID.set(id, [feedback])
+  }
+
   const scored: HeartModeScoredCandidate[] = candidates.map((id, originalRank) => {
     const sourceSeedId = resolveSourceSeedID(candidateSeedByTrackID, id)
     const branchPreference = resolveBranchScore(branchScoreBySeedID, sourceSeedId)
@@ -272,14 +283,14 @@ export const rankHeartModeCandidatesWithScores = ({
       sourceSeedId,
       breakdown: scoreHeartModeCandidate({
         trackID: id,
-        originalRank,
-        candidateCount: candidates.length,
+        originalRank: upstreamRankByTrackID?.get(id) ?? originalRank,
+        candidateCount: upstreamRankByTrackID?.has(id) ? upstreamRankCount : candidates.length,
         sourceSeedID: sourceSeedId,
         seedTrackID: seed,
         liked: liked.has(id),
         recentPlayed: recentPlayed.has(id),
         historyEntry: historyByTrackID.get(id),
-        feedbackEntries,
+        feedbackEntries: feedbackByTrackID.get(id) ?? [],
         profile,
         branchPreference,
         now
@@ -308,7 +319,7 @@ export const rankHeartModeCandidatesWithScores = ({
             liked: liked.has(seed),
             recentPlayed: recentPlayed.has(seed),
             historyEntry: historyByTrackID.get(seed),
-            feedbackEntries,
+            feedbackEntries: feedbackByTrackID.get(seed) ?? [],
             profile,
             branchPreference: resolveBranchScore(branchScoreBySeedID, seed),
             now

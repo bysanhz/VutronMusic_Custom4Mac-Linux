@@ -1,3 +1,5 @@
+import { listeningStorageKey, type ListeningAccount } from './heartModeAccount'
+
 export type HeartModeHistoryEntry = {
   id: number
   recommendedAt: number
@@ -61,30 +63,25 @@ const normalizeHistoryEntries = (
 export const migrateHeartModeHistoryEntries = (value: unknown): HeartModeHistoryEntry[] =>
   normalizeHistoryEntries(value, true)
 
-const persistHeartModeHistory = (entries: HeartModeHistoryEntry[]): void => {
+const persistHeartModeHistory = (
+  entries: HeartModeHistoryEntry[],
+  accountId: ListeningAccount
+): void => {
   try {
-    localStorage.setItem(HEART_MODE_HISTORY_KEY, JSON.stringify(entries))
+    localStorage.setItem(
+      listeningStorageKey(HEART_MODE_HISTORY_KEY, accountId),
+      JSON.stringify(entries)
+    )
   } catch (error) {
     console.warn('[HeartMode] 保存心动模式推荐历史失败：', error)
   }
 }
 
-/**
- * 读取 v2 历史。若本机只有 v1，则首次读取时自动迁移并写入 v2。
- */
-export const getHeartModeHistory = (): HeartModeHistoryEntry[] => {
+/** Legacy, device-wide history has no trustworthy owner and stays under its original key. */
+export const getHeartModeHistory = (accountId: ListeningAccount): HeartModeHistoryEntry[] => {
   try {
-    const v2Raw = localStorage.getItem(HEART_MODE_HISTORY_KEY)
-    if (v2Raw) {
-      return normalizeHistoryEntries(JSON.parse(v2Raw), false)
-    }
-
-    const v1Raw = localStorage.getItem(HEART_MODE_HISTORY_V1_KEY)
-    if (!v1Raw) return []
-
-    const migrated = migrateHeartModeHistoryEntries(JSON.parse(v1Raw))
-    if (migrated.length) persistHeartModeHistory(migrated)
-    return migrated
+    const raw = localStorage.getItem(listeningStorageKey(HEART_MODE_HISTORY_KEY, accountId))
+    return raw ? normalizeHistoryEntries(JSON.parse(raw), false) : []
   } catch {
     return []
   }
@@ -142,12 +139,13 @@ export const calculateHeartModeRepeatPenalty = ({
  * 不再使用旧版固定 14 天硬阈值。
  */
 export const getRecentHeartModeTrackIDs = (
+  accountId: ListeningAccount,
   now = Date.now(),
   cooldownMs = 30 * DAY_MS
 ): Set<number> => {
   const threshold = now - Math.max(0, cooldownMs)
   return new Set(
-    getHeartModeHistory()
+    getHeartModeHistory(accountId)
       .filter((entry) => entry.recommendedAt >= threshold)
       .map((entry) => entry.id)
   )
@@ -158,18 +156,22 @@ export const getRecentHeartModeTrackIDs = (
  *
  * 新记录排在最前，同一歌曲只保留最近一次出现时间。新记录标记 legacy=false。
  */
-export const recordHeartModeTrackIDs = (trackIDs: Iterable<number>, now = Date.now()): void => {
+export const recordHeartModeTrackIDs = (
+  trackIDs: Iterable<number>,
+  accountId: ListeningAccount,
+  now = Date.now()
+): void => {
   const normalized = normalizeTrackIDs(trackIDs)
   if (!normalized.length) return
 
-  const current = getHeartModeHistory()
+  const current = getHeartModeHistory(accountId)
   const incoming = new Set(normalized)
   const next = [
     ...normalized.map((id) => ({ id, recommendedAt: now, legacy: false })),
     ...current.filter((entry) => !incoming.has(entry.id))
   ].slice(0, MAX_HEART_MODE_HISTORY)
 
-  persistHeartModeHistory(next)
+  persistHeartModeHistory(next, accountId)
 }
 
 const shuffle = (values: number[], random: () => number): number[] => {

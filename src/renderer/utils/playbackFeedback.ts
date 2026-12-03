@@ -1,9 +1,16 @@
 import { ref, watch, type WatchStopHandle } from 'vue'
 import type { usePlayerStore } from '../store/player'
 import {
+  isNeteaseEvidenceTrack,
+  listeningStorageKey,
+  NETEASE_LIKE_CHANGED,
+  type ListeningAccount,
+  type NeteaseLikeChanged
+} from './heartModeAccount'
+import {
   applyHeartModeFeedbackToSession,
   getHeartModeTrackContext,
-  recordHeartModePlayedTrack
+  getCurrentHeartModeSession
 } from './heartModeSession'
 
 type PlayerStore = ReturnType<typeof usePlayerStore>
@@ -40,6 +47,7 @@ type ActivePlayback = {
   durationSeconds: number
   activeListenSeconds: number
   activeProgressSeconds: number
+  heardRanges: Array<[number, number]>
   playedAt: number
   lastSampleAt: number
   lastProgress: number
@@ -65,7 +73,8 @@ let activePlayback: ActivePlayback | null = null
 let pendingEndReason: PendingEndReason | null = null
 let sampleTimer: number | null = null
 let stopTrackWatch: WatchStopHandle | null = null
-let stopLikedWatch: WatchStopHandle | null = null
+let stopAccountWatch: WatchStopHandle | null = null
+let feedbackAccount: ListeningAccount
 let unsubscribeActions: (() => void) | null = null
 let beforeUnloadHandler: (() => void) | null = null
 
@@ -93,7 +102,7 @@ export const calculateActiveListenIncrement = ({
   const maxExpectedProgressDelta = wallDeltaSeconds * normalizedRate * 2.5 + 2
 
   if (progressDeltaSeconds > maxExpectedProgressDelta) return 0
-  return wallDeltaSeconds
+  return Math.min(wallDeltaSeconds, progressDeltaSeconds / normalizedRate)
 }
 
 const readPlaybackProgress = (): number => {
@@ -104,9 +113,11 @@ const readPlaybackProgress = (): number => {
   return Number.isFinite(fallbackProgress) && fallbackProgress >= 0 ? fallbackProgress : 0
 }
 
-const readStoredFeedback = (): PlaybackFeedback[] => {
+const readStoredFeedback = (accountId: ListeningAccount): PlaybackFeedback[] => {
   try {
-    const stored = JSON.parse(localStorage.getItem(PLAYBACK_FEEDBACK_KEY) || '[]')
+    const stored = JSON.parse(
+      localStorage.getItem(listeningStorageKey(PLAYBACK_FEEDBACK_KEY, accountId)) || '[]'
+    )
     if (!Array.isArray(stored)) return []
 
     return stored
@@ -133,12 +144,35 @@ const readStoredFeedback = (): PlaybackFeedback[] => {
 const persistFeedback = (): void => {
   try {
     localStorage.setItem(
-      PLAYBACK_FEEDBACK_KEY,
+      listeningStorageKey(PLAYBACK_FEEDBACK_KEY, feedbackAccount),
       JSON.stringify(playbackFeedback.value.slice(0, MAX_PLAYBACK_FEEDBACK))
     )
   } catch (error) {
     console.warn('[PlaybackFeedback] 保存播放反馈失败：', error)
   }
+}
+
+/** Count each part of the song once even when the listener replays the same segment. */
+const addHeardRange = (active: ActivePlayback, start: number, end: number): void => {
+  const ranges = active.heardRanges
+  const tail = ranges.at(-1)
+  if (tail && start === tail[1]) {
+    active.activeProgressSeconds += end - start
+    tail[1] = end
+    return
+  }
+
+  let first = 0
+  while (first < ranges.length && ranges[first][1] < start) first++
+  let after = first
+  while (after < ranges.length && ranges[after][0] <= end) {
+    const range = ranges[after++]
+    active.activeProgressSeconds -= range[1] - range[0]
+    start = Math.min(start, range[0])
+    end = Math.max(end, range[1])
+  }
+  ranges.splice(first, after - first, [start, end])
+  active.activeProgressSeconds += end - start
 }
 
 const sampleActivePlayback = (): void => {
@@ -159,14 +193,17 @@ const sampleActivePlayback = (): void => {
 
   active.activeListenSeconds += increment
   if (increment > 0) {
-    active.activeProgressSeconds += progressDelta
+    addHeardRange(active, active.lastProgress, progress)
   }
 
   active.maxProgress = Math.max(active.maxProgress, progress)
   active.lastProgress = progress
   active.lastSampleAt = now
 
-  if (normalizeID(store.currentTrack?.id) === active.trackId) {
+  if (
+    store.listeningAccountId === feedbackAccount &&
+    normalizeID(store.currentTrack?.id) === active.trackId
+  ) {
     active.likedAtEnd = Boolean(store.isLiked)
   }
 }
@@ -187,6 +224,12 @@ const setPendingEndReason = (reason: PlaybackEndReason, explicit: boolean): void
     explicit,
     setAt: Date.now()
   }
+}
+
+export const rebasePlaybackFeedbackProgress = (progress: number): void => {
+  if (!activePlayback || !Number.isFinite(progress)) return
+  activePlayback.lastProgress = progress
+  activePlayback.lastSampleAt = Date.now()
 }
 
 export const markPlaybackEndReason = (reason: PlaybackEndReason): void => {
@@ -248,15 +291,15 @@ const finalizeActivePlayback = (reason: PlaybackEndReason): PlaybackFeedback | n
 
   const preferenceScore = scorePlaybackFeedback(entry)
   if (entry.heartModeSessionId && entry.sourceSeedId) {
-    const manualSwitch = ['manual-next', 'manual-previous', 'manual-select'].includes(
-      entry.endReason
-    )
     applyHeartModeFeedbackToSession({
       sessionId: entry.heartModeSessionId,
       seedId: entry.sourceSeedId,
       score: preferenceScore,
       completionRatio: entry.completionRatio,
-      quickSkip: manualSwitch && entry.activeListenSeconds <= 15 && entry.completionRatio < 0.8,
+      quickSkip:
+        entry.endReason === 'manual-next' &&
+        entry.activeListenSeconds <= 15 &&
+        entry.completionRatio < 0.8,
       positive: preferenceScore !== null && preferenceScore >= 2
     })
   }
@@ -266,15 +309,28 @@ const finalizeActivePlayback = (reason: PlaybackEndReason): PlaybackFeedback | n
   return entry
 }
 
-const startActivePlayback = (): void => {
+/** Media “playing” is also emitted on resume or after buffering. Keep those within the same play. */
+export const startPlaybackFeedbackOnPlaying = (): void => {
   const store = activePlayerStore
   const trackID = normalizeID(store?.currentTrack?.id)
-  if (!store || !trackID) return
+  if (
+    !store ||
+    !trackID ||
+    activePlayback ||
+    !store.currentTrack ||
+    !isNeteaseEvidenceTrack(store.currentTrack)
+  )
+    return
 
   const track = store.currentTrack as Record<string, any>
   const source = String(store.playlistSource?.type || track?.type || 'unknown')
   const durationSeconds = Math.max(0, Number(store.currentTrackDuration) || 0)
-  const heartModeContext = source === 'intelligence' ? getHeartModeTrackContext(trackID) : null
+  const heartModeContext =
+    source === 'intelligence' &&
+    !store.playingNext &&
+    getCurrentHeartModeSession()?.accountId === feedbackAccount
+      ? getHeartModeTrackContext(trackID)
+      : null
   activePlayback = {
     trackId: trackID,
     source,
@@ -283,6 +339,7 @@ const startActivePlayback = (): void => {
     durationSeconds,
     activeListenSeconds: 0,
     activeProgressSeconds: 0,
+    heardRanges: [],
     playedAt: Date.now(),
     lastSampleAt: Date.now(),
     lastProgress: readPlaybackProgress(),
@@ -290,11 +347,44 @@ const startActivePlayback = (): void => {
     likedAtEnd: Boolean(store.isLiked),
     likedDuringPlayback: false
   }
+}
 
-  if (heartModeContext) {
-    recordHeartModePlayedTrack(trackID)
+export const finishPlaybackFeedbackAtEnd = (): void => {
+  if (activePlayback) finalizeActivePlayback('natural-end')
+}
+
+export const capturePlaybackLikeStart = (accountId: number, trackId: number): number | undefined =>
+  feedbackAccount === accountId && activePlayback?.trackId === trackId
+    ? activePlayback.playedAt
+    : undefined
+
+const handleExplicitLike = (event: Event): void => {
+  const { accountId, trackId, liked, playbackStartedAt } = (
+    event as CustomEvent<NeteaseLikeChanged>
+  ).detail
+  if (accountId !== feedbackAccount || playbackStartedAt === undefined) return
+
+  if (activePlayback?.trackId === trackId && activePlayback.playedAt === playbackStartedAt) {
+    activePlayback.likedDuringPlayback = liked
+    activePlayback.likedAtEnd = liked
+    return
+  }
+
+  // A slow reply may arrive after the user switched songs. Credit the play which received the click.
+  const completed = playbackFeedback.value.find(
+    (entry) => entry.trackId === trackId && entry.playedAt === playbackStartedAt
+  )
+  if (completed) {
+    completed.likedDuringPlayback = liked
+    completed.likedAtEnd = liked
+    persistFeedback()
   }
 }
+
+export const isMeaningfulPlayback = (
+  entry: Pick<PlaybackFeedback, 'activeListenSeconds' | 'completionRatio'>
+): boolean =>
+  entry.activeListenSeconds >= 30 || (entry.activeListenSeconds > 0 && entry.completionRatio >= 0.8)
 
 const actionEndReason = (
   actionName: string,
@@ -331,14 +421,11 @@ export const scorePlaybackFeedback = (feedback: PlaybackFeedback): number | null
   const likedBonus = feedback.likedDuringPlayback && feedback.likedAtEnd ? 5 : 0
 
   if (feedback.endReason === 'natural-end') {
-    return likedBonus + 2
+    if (feedback.activeListenSeconds > 0 && feedback.completionRatio >= 0.8) return likedBonus + 2
+    return likedBonus || null
   }
 
-  const manualSwitch = ['manual-next', 'manual-previous', 'manual-select'].includes(
-    feedback.endReason
-  )
-
-  if (manualSwitch) {
+  if (feedback.endReason === 'manual-next') {
     let score = 0
     if (feedback.completionRatio >= 0.8) {
       score = 1
@@ -365,7 +452,12 @@ export const resetActivePlaybackFeedbackWindow = (): void => {
 
   const progress = readPlaybackProgress()
   const source = String(store.playlistSource?.type || store.currentTrack?.type || 'unknown')
-  const context = source === 'intelligence' ? getHeartModeTrackContext(trackId) : null
+  const context =
+    source === 'intelligence' &&
+    !store.playingNext &&
+    getCurrentHeartModeSession()?.accountId === feedbackAccount
+      ? getHeartModeTrackContext(trackId)
+      : null
 
   activePlayback = {
     ...active,
@@ -374,6 +466,7 @@ export const resetActivePlaybackFeedbackWindow = (): void => {
     sourceSeedId: context?.sourceSeedId,
     activeListenSeconds: 0,
     activeProgressSeconds: 0,
+    heardRanges: [],
     playedAt: Date.now(),
     lastSampleAt: Date.now(),
     lastProgress: progress,
@@ -404,40 +497,34 @@ export const clearPlaybackFeedback = (): void => {
 
 export const initializePlaybackFeedback = (playerStore: PlayerStore): (() => void) => {
   activePlayerStore = playerStore
-  playbackFeedback.value = readStoredFeedback()
-
-  if (playerStore.currentTrack?.id) startActivePlayback()
+  stopAccountWatch?.()
+  stopAccountWatch = watch(
+    () => playerStore.listeningAccountId,
+    (id) => {
+      if (activePlayback) finalizeActivePlayback('queue-replaced')
+      feedbackAccount = id
+      playbackFeedback.value = readStoredFeedback(id)
+      if (playerStore.isCurrentMediaPlaying()) startPlaybackFeedbackOnPlaying()
+    },
+    { immediate: true, flush: 'sync' }
+  )
 
   stopTrackWatch?.()
   stopTrackWatch = watch(
-    () => playerStore.currentTrack?.id,
-    (trackID, previousTrackID) => {
-      if (trackID === previousTrackID) return
-
+    [
+      () => playerStore.currentTrack?.id,
+      () => !!playerStore.currentTrack && isNeteaseEvidenceTrack(playerStore.currentTrack)
+    ],
+    () => {
       if (activePlayback) {
         finalizeActivePlayback(resolveEndReason())
       }
-
-      if (trackID !== undefined && trackID !== null) {
-        startActivePlayback()
-      }
     },
     { flush: 'sync' }
   )
 
-  stopLikedWatch?.()
-  stopLikedWatch = watch(
-    () => [playerStore.currentTrack?.id, playerStore.isLiked] as const,
-    ([trackID, liked]) => {
-      if (!activePlayback || normalizeID(trackID) !== activePlayback.trackId) return
-      const nextLiked = Boolean(liked)
-      if (nextLiked && !activePlayback.likedAtEnd) {
-        activePlayback.likedDuringPlayback = true
-      }
-      activePlayback.likedAtEnd = nextLiked
-    },
-    { flush: 'sync' }
-  )
+  window.removeEventListener(NETEASE_LIKE_CHANGED, handleExplicitLike)
+  window.addEventListener(NETEASE_LIKE_CHANGED, handleExplicitLike)
 
   unsubscribeActions?.()
   unsubscribeActions = playerStore.$onAction(({ name, args, after, onError }) => {
@@ -480,8 +567,9 @@ export const initializePlaybackFeedback = (playerStore: PlayerStore): (() => voi
     if (activePlayback) finalizeActivePlayback('app-close')
     stopTrackWatch?.()
     stopTrackWatch = null
-    stopLikedWatch?.()
-    stopLikedWatch = null
+    stopAccountWatch?.()
+    stopAccountWatch = null
+    window.removeEventListener(NETEASE_LIKE_CHANGED, handleExplicitLike)
     unsubscribeActions?.()
     unsubscribeActions = null
     if (sampleTimer !== null) {

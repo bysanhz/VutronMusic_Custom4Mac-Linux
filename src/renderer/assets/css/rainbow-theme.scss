@@ -112,6 +112,11 @@
 /* Match the top navigation pills: colored icon, faint tint, bottom accent.
    The app's responsive side-nav dimensions are preserved. */
 :root[data-accent-theme='rainbow'] #app .side-nav > .rainbow-nav {
+  border: 1px solid transparent;
+}
+
+:root[data-accent-theme='rainbow'] #app .side-nav > .rainbow-nav,
+:root[data-accent-theme='rainbow'] .heart-mode-assistant .actions > .heart-action-button {
   box-sizing: border-box;
   color: var(--rainbow-nav-color) !important;
   background: color-mix(
@@ -119,7 +124,6 @@
     var(--rainbow-nav-color) var(--rainbow-pill-rest),
     transparent
   ) !important;
-  border: 1px solid transparent;
   border-radius: clamp(6px, 0.8vw, 8px) !important;
   box-shadow: inset 0 -2px color-mix(
     in srgb,
@@ -133,7 +137,8 @@
   opacity: 1;
 }
 
-:root[data-accent-theme='rainbow'] #app .side-nav > .rainbow-nav:is(:hover, :focus-visible) {
+:root[data-accent-theme='rainbow'] #app .side-nav > .rainbow-nav:is(:hover, :focus-visible),
+:root[data-accent-theme='rainbow'] .heart-mode-assistant .actions > .heart-action-button:enabled:is(:hover, :focus-visible) {
   background: color-mix(
     in srgb,
     var(--rainbow-nav-color) var(--rainbow-pill-hover),
@@ -142,7 +147,8 @@
   box-shadow: inset 0 -2px var(--rainbow-nav-color);
 }
 
-:root[data-accent-theme='rainbow'] #app .side-nav > .rainbow-nav.active {
+:root[data-accent-theme='rainbow'] #app .side-nav > .rainbow-nav.active,
+:root[data-accent-theme='rainbow'] .heart-mode-assistant .actions > .heart-action-button:enabled:active {
   background: color-mix(
     in srgb,
     var(--rainbow-nav-color) var(--rainbow-pill-active),
@@ -151,7 +157,8 @@
   box-shadow: inset 0 -3px var(--rainbow-nav-color);
 }
 
-:root[data-accent-theme='rainbow'] #app .side-nav > .rainbow-nav:focus-visible {
+:root[data-accent-theme='rainbow'] #app .side-nav > .rainbow-nav:focus-visible,
+:root[data-accent-theme='rainbow'] .heart-mode-assistant .actions > .heart-action-button:focus-visible {
   outline: 2px solid var(--rainbow-nav-color);
   outline-offset: 2px;
 }
@@ -418,12 +425,14 @@
 :root[data-accent-theme='rainbow'] #app .rainbow-metric-month { --rainbow-metric-color: var(--rainbow-5); }
 :root[data-accent-theme='rainbow'] #app .rainbow-metric-total { --rainbow-metric-color: var(--rainbow-7); }
 
-:root[data-accent-theme='rainbow'] #app .rainbow-metric-card {
+:root[data-accent-theme='rainbow'] #app .rainbow-metric-card,
+:root[data-accent-theme='rainbow'] .heart-mode-assistant .rainbow-heart-metric {
   background: color-mix(in srgb, var(--rainbow-metric-color) 7%, var(--color-body-bg));
   box-shadow: inset 0 3px var(--rainbow-metric-color);
 }
 
-:root[data-accent-theme='rainbow'] #app .rainbow-metric-card strong {
+:root[data-accent-theme='rainbow'] #app .rainbow-metric-card strong,
+:root[data-accent-theme='rainbow'] .heart-mode-assistant .rainbow-heart-metric strong {
   color: var(--rainbow-metric-color);
 }
 
@@ -851,7 +860,8 @@
  * at 78% tint, all seven category colors exceed 4.5:1 on #20242a.
  * Light appearance and all single-color themes are unaffected.
  */
-:root[data-accent-theme='rainbow'] body[data-theme='dark'] #app .side-nav > .rainbow-nav {
+:root[data-accent-theme='rainbow'] body[data-theme='dark'] #app .side-nav > .rainbow-nav,
+:root[data-accent-theme='rainbow'] body[data-theme='dark'] #app .heart-mode-assistant .actions > .heart-action-button {
   --rainbow-dark-pill-hue: var(--rainbow-nav-color);
 }
 :root[data-accent-theme='rainbow'] body[data-theme='dark'] #app nav .rainbow-explore-tabs > .rainbow-explore-tab,
@@ -867,7 +877,8 @@
   nav .rainbow-explore-tabs > .rainbow-explore-tab,
   .explore-page .rainbow-explore-filter > .button,
   .rainbow-web-tab
-) {
+),
+:root[data-accent-theme='rainbow'] body[data-theme='dark'] #app .heart-mode-assistant .actions > .heart-action-button {
   color: #20242a !important;
   background: color-mix(
     in srgb,
@@ -884,7 +895,8 @@
   nav .rainbow-explore-tabs > .rainbow-explore-tab,
   .explore-page .rainbow-explore-filter > .button,
   .rainbow-web-tab
-):is(:hover, :focus-visible) {
+):is(:hover, :focus-visible),
+:root[data-accent-theme='rainbow'] body[data-theme='dark'] #app .heart-mode-assistant .actions > .heart-action-button:enabled:is(:hover, :focus-visible) {
   color: #20242a !important;
   background: color-mix(
     in srgb,
@@ -902,7 +914,8 @@
   .explore-page .rainbow-explore-filter > .button.active,
   .rainbow-web-tab.active,
   .rainbow-web-tab.playHistory-button--selected
-) {
+),
+:root[data-accent-theme='rainbow'] body[data-theme='dark'] #app .heart-mode-assistant .actions > .heart-action-button:enabled:active {
   color: #20242a !important;
   background: color-mix(
     in srgb,
@@ -1075,31 +1088,11 @@
   outline-offset: -2px;
 }
 
-/* Heart Mode current-session metrics: matching categorical card, label, and
-   percentage colors. The adjacent counters use gentler emphasis; numeric
-   meaning comes from the text, not from the hue. Monochrome presets unchanged. */
+/* Session metrics use the same tinted cards as the Insights summary. */
 :root[data-accent-theme='rainbow'] .heart-mode-assistant {
-  .rainbow-heart-metric-novelty { --heart-metric-hue: var(--rainbow-1); }
-  .rainbow-heart-metric-diversity { --heart-metric-hue: var(--rainbow-5); }
-  .rainbow-heart-metric-familiarity { --heart-metric-hue: var(--rainbow-7); }
-
-  .metrics > .rainbow-heart-metric {
-    background: color-mix(in srgb, var(--heart-metric-hue) 15%, var(--color-body-bg));
-    border: 1px solid color-mix(in srgb, var(--heart-metric-hue) 36%, transparent);
-    box-shadow: inset 0 -3px color-mix(in srgb, var(--heart-metric-hue) 65%, transparent);
-  }
-
-  .metrics > .rainbow-heart-metric span {
-    color: var(--heart-metric-hue);
-    font-weight: 650;
-    opacity: 1;
-  }
-
-  .metrics > .rainbow-heart-metric strong {
-    color: var(--heart-metric-hue);
-    font-weight: 750;
-    font-variant-numeric: tabular-nums;
-  }
+  .rainbow-heart-metric-novelty { --rainbow-metric-color: var(--rainbow-1); }
+  .rainbow-heart-metric-diversity { --rainbow-metric-color: var(--rainbow-5); }
+  .rainbow-heart-metric-familiarity { --rainbow-metric-color: var(--rainbow-7); }
 
   .queue-summary {
     display: flex;
@@ -1266,9 +1259,10 @@
 
 /* One compact action style; hue alone distinguishes the four feedback roles. */
 :root[data-accent-theme='rainbow'] .heart-mode-assistant .actions {
-  .rainbow-heart-positive { --heart-action-accent: var(--rainbow-7); }
-  .rainbow-heart-negative { --heart-action-accent: var(--rainbow-3); }
-  .rainbow-heart-explore { --heart-action-accent: var(--rainbow-5); }
+  .rainbow-heart-positive { --rainbow-nav-color: var(--rainbow-7); }
+  .rainbow-heart-negative { --rainbow-nav-color: var(--rainbow-3); }
+  .rainbow-heart-explore { --rainbow-nav-color: var(--rainbow-5); }
+  .blocklist-shortcut { --rainbow-nav-color: var(--rainbow-2); }
 }
 
 
@@ -1823,7 +1817,6 @@
     border-color: color-mix(in srgb, var(--rainbow-5) 32%, transparent);
   }
   .reason-card .source > strong { color: var(--rainbow-5); }
-  .reason-card .reason-details > small { opacity: 0.8; }
   .guide-group:nth-child(7n + 1) { --heart-guide-hue: var(--rainbow-1); }
   .guide-group:nth-child(7n + 2) { --heart-guide-hue: var(--rainbow-2); }
   .guide-group:nth-child(7n + 3) { --heart-guide-hue: var(--rainbow-3); }
@@ -1843,8 +1836,6 @@
    section. Keep the neutral reading surface and adapt through paper tokens for
    both light and dark appearances. */
 :root[data-accent-theme='rainbow'] .heart-mode-assistant {
-  .blocklist-shortcut { --heart-action-accent: var(--rainbow-2); }
-
   .blocklist-page > .blocklist-hint {
     padding: 9px 11px;
     color: var(--color-text);
@@ -1868,10 +1859,6 @@
   .blocklist-card .blocklist-heading {
     color: var(--blocklist-hue);
     font-weight: 750;
-  }
-
-  .blocklist-card .blocklist-current-name {
-    font-weight: 700;
   }
 
   .blocklist-action-song { --blocklist-action-hue: var(--rainbow-1); }

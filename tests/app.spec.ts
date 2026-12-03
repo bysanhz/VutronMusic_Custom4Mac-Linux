@@ -237,6 +237,15 @@ test('desktop lyric controls own their edge clicks while the window can still mo
       })
     })
     await osd.mouse.move(points[0].x, points[0].y)
+    await expect.poll(() => previous.evaluate((button) => {
+      const style = getComputedStyle(button, '::before')
+      const bounds = button.getBoundingClientRect()
+      const cover = button.closest('.compact-cover-controls')!.getBoundingClientRect()
+      return style.opacity === '1' &&
+        style.pointerEvents === 'none' &&
+        Math.abs(bounds.left + parseFloat(style.left) - cover.left) < 1 &&
+        Math.abs(bounds.top + parseFloat(style.top) - cover.top) < 1
+    })).toBe(true)
     await osd.mouse.down()
     try {
       await expect(previous).toHaveCSS('transform', 'none')

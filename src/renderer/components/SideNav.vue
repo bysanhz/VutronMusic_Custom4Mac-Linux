@@ -80,6 +80,7 @@
     </button-icon>
     <div ref="networkWidgetRef" class="network-widget">
       <button
+        ref="networkButtonRef"
         type="button"
         class="network-button rainbow-network-control"
         :class="networkQualityTier"
@@ -123,6 +124,15 @@
             @click.stop="runNetworkTest"
           >
             {{ t(networkTesting ? 'nav.networkTesting' : 'nav.networkTest') }}
+          </button>
+          <button
+            type="button"
+            class="network-panel-close"
+            :aria-label="t('nav.closeRuntimeStatus')"
+            :title="t('nav.closeRuntimeStatus')"
+            @click.stop="closeRuntimeStatus"
+          >
+            ×
           </button>
         </div>
         <div
@@ -244,6 +254,7 @@ const props = defineProps<{
 
 const { t } = useI18n()
 const networkWidgetRef = ref<HTMLElement | null>(null)
+const networkButtonRef = ref<HTMLButtonElement | null>(null)
 const networkWindowOpen = ref(false)
 const runtimeTab = ref<'network' | 'memory'>('network')
 const runtimeTabsRef = ref<HTMLElement | null>(null)
@@ -329,6 +340,11 @@ watch([networkWindowOpen, runtimeTab], ([open, tab]) => {
     networkTestResult.value = null
   }
 })
+
+const closeRuntimeStatus = (): void => {
+  networkWindowOpen.value = false
+  networkButtonRef.value?.focus()
+}
 
 const closeNetworkWindowOnOutsideClick = (event: PointerEvent): void => {
   if (!networkWidgetRef.value?.contains(event.target as Node)) networkWindowOpen.value = false
@@ -589,7 +605,7 @@ const isCurrentRoute = (path: string): boolean => {
     max-height: calc(100vh - 180px);
     overflow-x: hidden;
     overflow-y: auto;
-    scrollbar-gutter: stable;
+    scrollbar-width: none;
     overscroll-behavior: contain;
     padding: 15px;
     border: 1px solid var(--color-border);
@@ -644,6 +660,35 @@ const isCurrentRoute = (path: string): boolean => {
       margin-bottom: 12px;
       font-size: 14px;
       font-weight: 700;
+    }
+
+    .network-panel-close {
+      display: grid;
+      flex: 0 0 26px;
+      place-items: center;
+      width: 26px;
+      height: 26px;
+      margin-left: auto;
+      padding: 0;
+      border: 1px solid var(--color-border);
+      border-radius: 6px;
+      background: var(--color-secondary-bg);
+      color: var(--color-secondary);
+      line-height: 1;
+
+      &:hover {
+        background: var(--color-secondary-bg-for-transparent);
+        color: var(--color-text);
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: 2px;
+      }
+    }
+
+    .network-test-button + .network-panel-close {
+      margin-left: 0;
     }
 
     .network-test-button {

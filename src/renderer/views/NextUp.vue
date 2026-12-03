@@ -51,7 +51,7 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import TrackList from '../components/VirtualTrackList.vue'
 import { usePlayerStore } from '../store/player'
 import { useLocalMusicStore } from '../store/localMusic'
@@ -65,7 +65,7 @@ const { t } = useI18n()
 const playerStore = usePlayerStore()
 const localMusicStore = useLocalMusicStore()
 const streamMusicStore = useStreamMusicStore()
-const { currentTrack, shuffle, currentTrackIndex, list, _playNextList, playlistSource } =
+const { currentTrack, currentTrackIndex, list, _playNextList, playlistSource } =
   storeToRefs(playerStore)
 const { localTracks } = storeToRefs(localMusicStore)
 const { streamTracks } = storeToRefs(streamMusicStore)
@@ -82,54 +82,49 @@ const tracks = ref<any[]>([])
  * 更稳定，也没有实际性能压力。
  */
 
-const playNextTracks = computed(() => {
-  return _playNextList.value.map((trackID: number) => {
-    return tracks.value.find((t) => t.id === trackID)
-  })
-})
+const automaticTrackIDs = computed(() =>
+  list.value.slice(playerStore.heartModeQueueStart(), currentTrackIndex.value + 100)
+)
+const tracksByID = computed(() => new Map(tracks.value.map((track) => [track.id, track])))
+const orderedTracks = (ids: number[]) => ids.map((id) => tracksByID.value.get(id)).filter(Boolean)
 
-const filteredTracks = computed(() => {
-  const trackIDs = list.value.slice(currentTrackIndex.value + 1, currentTrackIndex.value + 100)
-  return tracks.value.filter((t) => trackIDs.includes(t.id))
-})
+const playNextTracks = computed(() => orderedTracks(_playNextList.value))
+const filteredTracks = computed(() => orderedTracks(automaticTrackIDs.value))
 
-const loadTracks = async () => {
-  const trackIDs = [
-    ...list.value.slice(currentTrackIndex.value + 1, currentTrackIndex.value + 100),
-    ..._playNextList.value.slice()
-  ]
-  const loadedTrackIDs = tracks.value.map((t) => t.id)
-  const localMusics = localTracks.value.filter((t) => trackIDs.includes(t.id))
-  const streamMusics = _.flatten(Object.values(streamTracks.value)).filter((t) =>
-    trackIDs.includes(t.id)
-  )
+let loadRevision = 0
+watch(
+  () => [...new Set([...automaticTrackIDs.value, ..._playNextList.value])],
+  async (ids, _previous, onCleanup) => {
+    const revision = ++loadRevision
+    const retained = new Set(ids)
+    tracks.value = tracks.value.filter((track) => retained.has(track.id))
+    const missing = new Set(ids.filter((id) => !tracksByID.value.has(id)))
+    if (!missing.size) return
 
-  let newTracks = localMusics.filter((t) => !loadedTrackIDs.includes(t.id))
-
-  const onlineTrackIDs = trackIDs.filter(
-    (t) => !(localMusics.map((s) => s.id).includes(t) || streamMusics.map((s) => s.id).includes(t))
-  )
-  if (onlineTrackIDs.length > 0) {
-    await getTrackDetail(onlineTrackIDs.join(',')).then((data) => {
-      newTracks.push(...data.songs)
-    })
-  }
-  const sMusic = streamMusics.filter((t) => !loadedTrackIDs.includes(t.id))
-  newTracks = [...newTracks, ...sMusic]
-  newTracks = newTracks
-    .filter((t) => trackIDs.includes(t.id))
-    .sort((a, b) => trackIDs.indexOf(a.id) - trackIDs.indexOf(b.id))
-
-  tracks.value.push(...newTracks)
-}
-
-watch(currentTrack, loadTracks)
-watch(shuffle, loadTracks)
-watch(_playNextList, loadTracks)
-
-onMounted(() => {
-  loadTracks()
-})
+    const local = [
+      ...localTracks.value.filter((track) => missing.has(track.id)),
+      ..._.flatten(Object.values(streamTracks.value)).filter((track) => missing.has(track.id))
+    ]
+    for (const track of local) missing.delete(track.id)
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    try {
+      const online = missing.size
+        ? ((await getTrackDetail([...missing].join(','), controller.signal))?.songs ?? [])
+        : []
+      if (revision === loadRevision && !controller.signal.aborted) {
+        tracks.value = [
+          ...tracks.value,
+          ...local,
+          ...online.filter((track) => missing.has(track.id))
+        ]
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) console.warn('[NextUp] 获取待播歌曲失败', error)
+    }
+  },
+  { immediate: true }
+)
 </script>
 
 <style lang="scss" scoped>

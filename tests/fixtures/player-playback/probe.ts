@@ -1,4 +1,4 @@
-import { createApp, h, defineAsyncComponent, KeepAlive, ref } from 'vue'
+import { createApp, h, defineAsyncComponent, KeepAlive, ref, onBeforeUnmount } from 'vue'
 import { createPinia } from 'pinia'
 import piniaPluginPersistedstate from 'pinia-plugin-persistedstate'
 import { createI18n } from 'vue-i18n'
@@ -10,6 +10,7 @@ import { createRouter, createMemoryHistory, RouterView } from 'vue-router'
 import PlayerBar from '../../../src/renderer/components/PlayerBar.vue'
 import NavBar from '../../../src/renderer/components/NavBar.vue'
 import { useDataStore } from '../../../src/renderer/store/data'
+import { useMusicBlocklistStore } from '../../../src/renderer/store/musicBlocklist'
 import { useStreamMusicStore } from '../../../src/renderer/store/streamingMusic'
 import '../../../src/renderer/assets/css/global.scss'
 import '../../../src/renderer/assets/css/fluid-window.scss'
@@ -27,6 +28,8 @@ import '../../../src/renderer/utils/settingsBackupSettings'
 import '../../../src/renderer/utils/diagnosticsSnapshotSettings'
 import * as heartSession from '../../../src/renderer/utils/heartModeSession'
 import * as heartProfile from '../../../src/renderer/utils/heartModeProfile'
+import { getHeartModeHistory } from '../../../src/renderer/utils/heartModeHistory'
+import { probeNeteaseNetwork } from '../../../src/renderer/utils/request'
 
 const HeartModeAssistant = defineAsyncComponent(
   () => import('../../../src/renderer/components/HeartModeAssistant.vue')
@@ -152,13 +155,17 @@ const app = createApp({
   setup() {
     const player = usePlayerStore()
     const settings = useSettingsStore()
+    let startHeart: (() => Promise<void>) | undefined
+    let stopHeart: (() => void) | undefined
+    onBeforeUnmount(() => stopHeart?.())
     settings.general.fadeDuration = 0
     settings.autoCacheTrack.enable = false
-    ;(window as any).playbackProbe = {
+    ;;(window as any).playbackProbe = {
       player,
       settings,
       stream: useStreamMusicStore(),
       data: useDataStore(),
+      blocklist: useMusicBlocklistStore(),
       language: (value: string) => {
         app.config.globalProperties.$i18n.locale = value
         setScaleLanguage?.(value)
@@ -184,6 +191,35 @@ const app = createApp({
       outputDeviceEnumerationsCompleted: () => outputDeviceEnumerationsCompleted,
       navigate: (path: string) => router.push(path),
       heartSession,
+      getHeartModeHistory: () => getHeartModeHistory(useDataStore().user.userId),
+      probeNeteaseNetwork,
+      startHeartFixture: async (seedCount: number) => {
+        const [
+          { initializeHeartModeController },
+          { initializePlaybackFeedback },
+          { initializePlaybackHistory }
+        ] = await Promise.all([
+          import('../../../src/renderer/utils/heartModeController'),
+          import('../../../src/renderer/utils/playbackFeedback'),
+          import('../../../src/renderer/utils/playbackHistory')
+        ])
+        const data = useDataStore()
+        data.user.userId = 101
+        data.likedSongPlaylistID = 777
+        heartProfile.updateHeartModeProfile({ seedCount })
+        if (!startHeart) {
+          const stopFeedback = initializePlaybackFeedback(player)
+          const stopHistory = initializePlaybackHistory(player)
+          const controller = initializeHeartModeController(pinia, (key) => key)
+          startHeart = controller.start
+          stopHeart = () => {
+            controller.stop()
+            stopHistory()
+            stopFeedback()
+          }
+        }
+        return startHeart()
+      },
       heartProfile,
       mountHeartAssistant: async () => {
         const { setFeatureLanguage } = await import('../../../src/renderer/utils/v327FeatureShared')

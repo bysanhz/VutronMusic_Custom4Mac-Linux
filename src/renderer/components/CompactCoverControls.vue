@@ -389,7 +389,7 @@ onBeforeUnmount(() => {
 
 .compact-control-grid {
   position: absolute;
-  inset: 0;
+  inset: var(--compact-control-inset, 0px);
   z-index: 2;
 
   display: grid;
@@ -441,18 +441,23 @@ onBeforeUnmount(() => {
 
   -webkit-app-region: no-drag;
 
-  transition:
-    opacity 0.16s ease,
-    background 0.16s ease;
+  transition: opacity 0.16s ease;
+
+  &::before {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    background: rgba(255, 255, 255, 0.22);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.16s ease;
+    content: '';
+  }
 
   .svg-icon {
     width: 8px;
     height: 8px;
     transition: transform 0.12s ease;
-  }
-
-  &:hover {
-    background: rgba(255, 255, 255, 0.22);
   }
 
   &:active .svg-icon {
@@ -516,13 +521,6 @@ onBeforeUnmount(() => {
   grid-row: 2;
   opacity: 1;
   pointer-events: auto;
-  border-radius: 0;
-  background: transparent;
-
-  &:hover {
-    background: transparent;
-  }
-
   &:hover:not(:active) .svg-icon {
     transform: scale(1.08);
   }
@@ -532,8 +530,25 @@ onBeforeUnmount(() => {
   }
 }
 
-.controls-visible .control-like {
-  background: transparent;
+/* Let the highlight reach the cover edge while preserving resize hit targets. */
+.controls-visible .compact-control-button:hover:not(:disabled)::before {
+  opacity: 1;
+}
+
+:is(.control-prev, .control-play, .control-next)::before {
+  top: calc(-1 * var(--compact-control-inset, 0px));
+}
+
+:is(.control-main-window, .control-heart-mode, .control-like)::before {
+  bottom: calc(-1 * var(--compact-control-inset, 0px));
+}
+
+:is(.control-prev, .control-main-window)::before {
+  left: calc(-1 * var(--compact-control-inset, 0px));
+}
+
+:is(.control-next, .control-like)::before {
+  right: calc(-1 * var(--compact-control-inset, 0px));
 }
 
 .control-prev {

@@ -29,7 +29,8 @@
   nav .rainbow-explore-tabs > .rainbow-explore-tab,
   .explore-page .rainbow-explore-filter > .button,
   .rainbow-web-tab
-) {
+),
+:root:not([data-accent-theme='rainbow']) .heart-mode-assistant .actions > .heart-action-button {
   box-sizing: border-box;
   color: var(--mono-accent-ink) !important;
   border: 1px solid transparent;
@@ -38,7 +39,8 @@
   transition: background-color 160ms ease, box-shadow 160ms ease;
 }
 
-:root:not([data-accent-theme='rainbow']) #app .side-nav > .rainbow-nav {
+:root:not([data-accent-theme='rainbow']) #app .side-nav > .rainbow-nav,
+:root:not([data-accent-theme='rainbow']) .heart-mode-assistant .actions > .heart-action-button {
   border-radius: clamp(6px, 0.8vw, 8px) !important;
 }
 :root:not([data-accent-theme='rainbow']) #app .rainbow-web-tab {
@@ -54,7 +56,8 @@
   nav .rainbow-explore-tabs > .rainbow-explore-tab,
   .explore-page .rainbow-explore-filter > .button,
   .rainbow-web-tab
-):is(:hover, :focus-visible) {
+):is(:hover, :focus-visible),
+:root:not([data-accent-theme='rainbow']) .heart-mode-assistant .actions > .heart-action-button:enabled:is(:hover, :focus-visible) {
   color: var(--mono-accent-ink) !important;
   background: color-mix(in srgb, var(--mono-accent-ink) 15%, transparent) !important;
   box-shadow: inset 0 -2px var(--mono-accent-ink);
@@ -64,7 +67,8 @@
   nav .rainbow-explore-tabs > .rainbow-explore-tab,
   .explore-page .rainbow-explore-filter > .button,
   .rainbow-web-tab
-):is(.active, .playHistory-button--selected) {
+):is(.active, .playHistory-button--selected),
+:root:not([data-accent-theme='rainbow']) .heart-mode-assistant .actions > .heart-action-button:enabled:active {
   color: var(--mono-accent-ink) !important;
   background: color-mix(in srgb, var(--mono-accent-ink) 22%, transparent) !important;
   box-shadow: inset 0 -3px var(--mono-accent-ink);
@@ -74,7 +78,8 @@
   nav .rainbow-explore-tabs > .rainbow-explore-tab,
   .explore-page .rainbow-explore-filter > .button,
   .rainbow-web-tab
-):focus-visible {
+):focus-visible,
+:root:not([data-accent-theme='rainbow']) .heart-mode-assistant .actions > .heart-action-button:focus-visible {
   outline: 2px solid var(--mono-accent-ink);
   outline-offset: 2px;
 }
@@ -86,7 +91,8 @@
   nav .rainbow-explore-tabs > .rainbow-explore-tab,
   .explore-page .rainbow-explore-filter > .button,
   .rainbow-web-tab
-) {
+),
+:root:not([data-accent-theme='rainbow']) body[data-theme='dark'] #app .heart-mode-assistant .actions > .heart-action-button {
   color: #20242a !important;
   background: var(--mono-accent-face) !important;
   box-shadow:
@@ -98,7 +104,8 @@
   nav .rainbow-explore-tabs > .rainbow-explore-tab,
   .explore-page .rainbow-explore-filter > .button,
   .rainbow-web-tab
-):is(:hover, :focus-visible) {
+):is(:hover, :focus-visible),
+:root:not([data-accent-theme='rainbow']) body[data-theme='dark'] #app .heart-mode-assistant .actions > .heart-action-button:enabled:is(:hover, :focus-visible) {
   color: #20242a !important;
   background: color-mix(in srgb, var(--mono-accent-ink) 89%, var(--color-secondary-bg)) !important;
   box-shadow:
@@ -111,7 +118,8 @@
   .explore-page .rainbow-explore-filter > .button.active,
   .rainbow-web-tab.active,
   .rainbow-web-tab.playHistory-button--selected
-) {
+),
+:root:not([data-accent-theme='rainbow']) body[data-theme='dark'] #app .heart-mode-assistant .actions > .heart-action-button:enabled:active {
   color: #20242a !important;
   background: color-mix(in srgb, var(--mono-accent-ink) 96%, var(--color-secondary-bg)) !important;
   box-shadow:
@@ -201,11 +209,13 @@
     color-mix(in srgb, var(--mono-accent-ink) 10%, var(--color-secondary-bg)) 100%
   );
 }
-:root:not([data-accent-theme='rainbow']) #app .rainbow-metric-card {
+:root:not([data-accent-theme='rainbow']) #app .rainbow-metric-card,
+:root:not([data-accent-theme='rainbow']) .heart-mode-assistant .rainbow-heart-metric {
   background: color-mix(in srgb, var(--mono-accent-ink) 7%, var(--color-body-bg));
   box-shadow: inset 0 3px var(--mono-accent-ink);
 }
 :root:not([data-accent-theme='rainbow']) #app .rainbow-metric-card strong,
+:root:not([data-accent-theme='rainbow']) .heart-mode-assistant .rainbow-heart-metric strong,
 :root:not([data-accent-theme='rainbow']) #app .insights-card.rainbow-surface-hero .insights-link {
   color: var(--mono-accent-ink);
 }
@@ -247,8 +257,6 @@
     border-color: color-mix(in srgb, var(--mono-accent-ink) 30%, transparent);
     background: color-mix(in srgb, var(--mono-accent-ink) 6%, var(--color-body-bg));
   }
-
-  .blocklist-shortcut { --heart-action-accent: var(--mono-accent-ink); }
 
   .blocklist-page > .blocklist-hint,
   .blocklist-page > .blocklist-card {

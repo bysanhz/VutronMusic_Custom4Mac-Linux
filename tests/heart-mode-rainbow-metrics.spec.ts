@@ -11,12 +11,10 @@ test('three session metric cards and matching percentage values use separate rai
     expect(view).toContain(`rainbow-heart-metric rainbow-heart-metric-${name}`)
     expect(theme).toContain(`.rainbow-heart-metric-${name}`)
   }
-  expect(theme).toContain(":root[data-accent-theme='rainbow'] .heart-mode-assistant")
-  expect(theme).toContain('background: color-mix(in srgb, var(--heart-metric-hue) 15%')
-  expect(theme).toContain('.metrics > .rainbow-heart-metric strong')
-  expect(theme).toContain('color: var(--heart-metric-hue)')
-  expect(theme).toContain('.metrics > .rainbow-heart-metric span')
-  expect(theme).toContain('opacity: 1;')
+  expect(theme).toContain('var(--rainbow-metric-color) 7%, var(--color-body-bg)')
+  expect(theme).toContain('box-shadow: inset 0 3px var(--rainbow-metric-color)')
+  expect(theme).toContain('.heart-mode-assistant .rainbow-heart-metric strong')
+  expect(theme).toContain('color: var(--rainbow-metric-color)')
 })
 
 test('current session queue counts have colored numbers but retain semantic labels', () => {

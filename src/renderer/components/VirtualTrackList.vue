@@ -293,6 +293,12 @@ const currentIndex = computed(() => {
 
 const playThisList = (index: number) => {
   if (!props.dbclickEnable) return
+  const insert = props.extraContextMenuItem?.includes('removeTrackFromInsert')
+  const next = props.extraContextMenuItem?.includes('removeTrackFromNext')
+  if (props.type === 'intelligence' && (insert || next)) {
+    void playerStore.playQueuedHeartModeTrack(index, Boolean(insert))
+    return
+  }
   const sourceItems = props.allItems?.length ? props.allItems : items.value
   const IDs = sourceItems.map((track) => track.id || track.songId)
   const idx = sourceItems.findIndex((item) => (item.id || item.songId) === index)

@@ -1,5 +1,10 @@
 import { ref, watch, type WatchStopHandle } from 'vue'
 import type { usePlayerStore } from '../store/player'
+import {
+  isNeteaseEvidenceTrack,
+  listeningStorageKey,
+  type ListeningAccount
+} from './heartModeAccount'
 
 type PlayerStore = ReturnType<typeof usePlayerStore>
 
@@ -31,7 +36,9 @@ export const recentTracks = ref<RecentTrackEntry[]>([])
 export const queueSnapshots = ref<QueueSnapshot[]>([])
 
 let activePlayerStore: PlayerStore | null = null
-let stopTrackWatch: WatchStopHandle | null = null
+let stopAccountWatch: WatchStopHandle | null = null
+let recentNeteaseIDs: number[] = []
+let historyAccount: ListeningAccount
 let unsubscribeActions: (() => void) | null = null
 
 const readArray = <T>(key: string): T[] => {
@@ -60,9 +67,29 @@ const getArtistName = (track: Record<string, any>): string => {
 const getTrackPicture = (track: Record<string, any>): string =>
   String(track.album?.picUrl || track.al?.picUrl || track.picUrl || '')
 
-const addRecentTrack = (track: Record<string, any>): void => {
+/** The device's visible history stays compatible. Only verified account plays feed recommendations. */
+export const getRecentNeteaseTrackIDs = (accountId: ListeningAccount): number[] =>
+  accountId && accountId === historyAccount ? [...recentNeteaseIDs] : []
+
+export const recordRecentTrackOnPlaying = (track: Record<string, any>): void => {
+  if (!activePlayerStore) return
   const id = Number(track.id)
   if (!Number.isFinite(id) || id <= 0) return
+
+  if (historyAccount && isNeteaseEvidenceTrack(track)) {
+    recentNeteaseIDs = [id, ...recentNeteaseIDs.filter((item) => item !== id)].slice(
+      0,
+      MAX_RECENT_TRACKS
+    )
+    try {
+      localStorage.setItem(
+        listeningStorageKey(RECENT_TRACKS_KEY, historyAccount),
+        JSON.stringify(recentNeteaseIDs)
+      )
+    } catch (error) {
+      console.warn('[PlaybackHistory] 保存账号最近播放失败：', error)
+    }
+  }
 
   const entry: RecentTrackEntry = {
     id,
@@ -148,6 +175,9 @@ export const deleteQueueSnapshot = (snapshotId: string): void => {
 }
 
 export const clearPlaybackHistory = (): void => {
+  recentNeteaseIDs = []
+  if (historyAccount)
+    localStorage.removeItem(listeningStorageKey(RECENT_TRACKS_KEY, historyAccount))
   recentTracks.value = []
   queueSnapshots.value = []
   persist()
@@ -158,14 +188,19 @@ export const initializePlaybackHistory = (playerStore: PlayerStore): (() => void
   recentTracks.value = readArray<RecentTrackEntry>(RECENT_TRACKS_KEY).slice(0, MAX_RECENT_TRACKS)
   queueSnapshots.value = readArray<QueueSnapshot>(QUEUE_SNAPSHOTS_KEY).slice(0, MAX_QUEUE_SNAPSHOTS)
 
-  stopTrackWatch?.()
-  stopTrackWatch = watch(
-    () => playerStore.currentTrack?.id,
-    (trackID, previousTrackID) => {
-      if (trackID === undefined || trackID === null || trackID === previousTrackID) return
-      if (playerStore.currentTrack) addRecentTrack(playerStore.currentTrack as Record<string, any>)
+  stopAccountWatch?.()
+  stopAccountWatch = watch(
+    () => playerStore.listeningAccountId,
+    (id) => {
+      historyAccount = id
+      recentNeteaseIDs = id
+        ? readArray<number>(listeningStorageKey(RECENT_TRACKS_KEY, id)).slice(0, MAX_RECENT_TRACKS)
+        : []
+      if (playerStore.isCurrentMediaPlaying() && playerStore.currentTrack) {
+        recordRecentTrackOnPlaying(playerStore.currentTrack)
+      }
     },
-    { flush: 'post' }
+    { flush: 'sync', immediate: true }
   )
 
   unsubscribeActions?.()
@@ -175,8 +210,8 @@ export const initializePlaybackHistory = (playerStore: PlayerStore): (() => void
   })
 
   return () => {
-    stopTrackWatch?.()
-    stopTrackWatch = null
+    stopAccountWatch?.()
+    stopAccountWatch = null
     unsubscribeActions?.()
     unsubscribeActions = null
     activePlayerStore = null

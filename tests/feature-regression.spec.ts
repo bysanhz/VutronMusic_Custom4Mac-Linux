@@ -14,10 +14,11 @@ import {
 } from '../src/renderer/utils/heartModeHistory'
 import {
   aggregateTrackFeedbackScore,
+  isFamiliarHeartModeTrack,
   rankHeartModeCandidatesByScore,
   rankHeartModeCandidatesWithScores
 } from '../src/renderer/utils/heartModeScorer'
-import { interleaveHeartModeSeedCandidates } from '../src/renderer/utils/heartModeSeedSelector'
+import { chooseDiverseSeedIDs, chooseFurtherCandidates, interleaveHeartModeSeedCandidates } from '../src/renderer/utils/heartModeSeedSelector'
 import {
   rerankHeartModeCandidatesForDiversity,
   rerankHeartModeCandidatesWithDecisions,
@@ -198,7 +199,19 @@ test.describe('heart mode history-aware recommendations', () => {
       playedAt: now
     }
 
-    expect(aggregateTrackFeedbackScore(10, [base], now)).toBe(-1)
+    const singleSkip = aggregateTrackFeedbackScore(10, [base], now)
+    expect(singleSkip).toBe(-0.5)
+    expect(aggregateTrackFeedbackScore(10, [base], now + 90 * 86_400_000)).toBeCloseTo(-0.2)
+    expect(aggregateTrackFeedbackScore(10, [base, base, base], now)).toBeLessThan(singleSkip)
+    const completed = {
+      ...base,
+      endReason: 'natural-end' as const,
+      activeListenSeconds: 200,
+      completionRatio: 1
+    }
+    const later = now + 90 * 86_400_000
+    expect(aggregateTrackFeedbackScore(10, [base, { ...completed, playedAt: later }], later))
+      .toBeGreaterThan(0)
     expect(aggregateTrackFeedbackScore(10, [{ ...base, endReason: 'playback-error' }], now)).toBe(0)
     expect(
       aggregateTrackFeedbackScore(
@@ -217,12 +230,100 @@ test.describe('heart mode history-aware recommendations', () => {
     expect(aggregateTrackFeedbackScore(11, [base], now)).toBe(0)
   })
 
+  test('separates red hearts from repeated listening across days and counts short completed songs', () => {
+    const today = new Date(2026, 5, 10, 12).getTime()
+    const yesterday = new Date(2026, 5, 9, 12).getTime()
+    const listen = (trackId: number, playedAt: number, seconds = 45): PlaybackFeedback => ({
+      trackId,
+      playedAt,
+      source: 'playlist',
+      endReason: 'manual-select',
+      activeListenSeconds: seconds,
+      durationSeconds: 180,
+      completionRatio: seconds / 180,
+      likedAtEnd: false,
+      likedDuringPlayback: false
+    })
+    const scored = rankHeartModeCandidatesWithScores({
+      seedTrackID: 99,
+      candidateTrackIDs: [1, 2, 3, 4, 5, 6],
+      likedTrackIDs: [1],
+      recentPlayedTrackIDs: [],
+      historyEntries: [],
+      feedbackEntries: [
+        listen(2, yesterday),
+        listen(2, today),
+        listen(3, today),
+        listen(3, today + 60000),
+        listen(4, yesterday, 2),
+        listen(4, today, 2),
+        ...[yesterday, today].map((day) => ({
+          ...listen(5, day, 8),
+          durationSeconds: 10,
+          completionRatio: 0.8
+        })),
+        listen(6, today),
+        listen(6, today + 60000),
+        listen(6, today + 120000)
+      ],
+      profile: getHeartModePresetProfile('explore'),
+      pinSeedFirst: false,
+      now: today + 180000
+    })
+    const signals = new Map(scored.map(({ id, breakdown }) => [id, breakdown]))
+    expect(signals.get(1)).toMatchObject({ familiarity: 0, likedPreference: 1 })
+    expect(signals.get(1)?.contributions?.likedPreference).toBeGreaterThan(0)
+    expect(signals.get(2)).toMatchObject({ familiarity: 0.5, likedPreference: 0 })
+    expect(signals.get(2)?.contributions?.familiarity).toBeGreaterThan(0)
+    expect(signals.get(2)?.familiarity).toBeGreaterThan(signals.get(3)!.familiarity)
+    expect(signals.get(4)?.familiarity).toBe(0)
+    const familiarTrackIDs = scored
+      .filter(({ breakdown }) => isFamiliarHeartModeTrack(breakdown.familiarity))
+      .map(({ id }) => id)
+    expect(new Set(familiarTrackIDs)).toEqual(new Set([2, 5, 6]))
+    const result = rerankHeartModeCandidatesWithDecisions({
+      rankedTrackIDs: [2, 5, 6, 1, 4],
+      familiarTrackIDs,
+      metadataByTrackID: new Map(),
+      sourceSeedByTrackID: new Map(),
+      profile: getHeartModePresetProfile('explore'),
+      targetCount: 3
+    })
+    expect(result.trackIDs).toEqual([2, 1, 4])
+    expect(result.decisions[1].familiarityDeferred).toBe(true)
+  })
+
   test('prefers unseen liked tracks when choosing heart-mode seeds', () => {
     const seeds = selectHeartModeSeedIDs([1, 2, 3, 4], [1, 2, 3], 3, () => 0.5)
 
     expect(seeds[0]).toBe(4)
     expect(new Set(seeds).size).toBe(seeds.length)
     expect(seeds).toHaveLength(3)
+  })
+
+  test('spreads fresh seeds across artists while keeping cooldown, opening and fallback order', () => {
+    const metadata = new Map([
+      [1, { artistIds: [10] }], [2, { artistIds: [10, 20] }],
+      [3, { artistIds: [30] }], [4, { artistIds: [40] }]
+    ])
+    const ordered = [1, 2, 3, 4, 5]
+    expect(chooseDiverseSeedIDs(ordered, new Set([4, 5]), metadata, 2)).toEqual([1, 3])
+    expect(chooseDiverseSeedIDs(ordered, new Set([4, 5]), metadata, 4)).toEqual([1, 3, 2, 4])
+    expect(chooseDiverseSeedIDs(ordered, new Set(), metadata, 1, [10, 30])).toEqual([4])
+    expect(chooseDiverseSeedIDs([5, 6], new Set(), new Map(), 4)).toEqual([5, 6])
+  })
+
+  test('go further uses candidate overlap, skips shared songs, and respects past branch plays', () => {
+    const primary = { 100: 1, 101: 1, 102: 2, 103: 3, 104: 4, 105: 3 }
+    const origins = Object.fromEntries(Object.entries({
+      100: [1, 2], 101: [1, 2], 102: [2], 103: [3], 104: [4], 105: [3, 4]
+    }).map(([id, seeds]) => [id, seeds.map((seedId) => ({ seedId, rank: 0 }))]))
+    const ids = Object.keys(primary).map(Number)
+    expect([...chooseFurtherCandidates(ids, 1, primary, origins, { 4: { playedCount: 1 } })]).toEqual([103, 105])
+    expect([...chooseFurtherCandidates(ids, 1, primary, origins, {
+      3: { playedCount: 3 }, 4: { playedCount: 1 }
+    })]).toEqual([102])
+    expect(chooseFurtherCandidates([100, 101], 1, primary, origins, {}).size).toBe(0)
   })
 
   test('interleaves every successful seed branch by its internal NetEase rank', () => {
@@ -239,6 +340,24 @@ test.describe('heart mode history-aware recommendations', () => {
     expect(pool.candidateSeedByTrackID.get(20)).toBe(2)
     expect(pool.candidateSeedByTrackID.get(30)).toBe(3)
     expect(pool.candidateSeedByTrackID.get(11)).toBe(1)
+    expect(pool.originsByTrackID.get(11)).toEqual([{ seedId: 1, rank: 1 }, { seedId: 2, rank: 1 }])
+  })
+
+  test('keeps the weighted upstream rank stable when refilling a subset', () => {
+    const options = {
+      seedTrackID: 1,
+      likedTrackIDs: [],
+      recentPlayedTrackIDs: [],
+      historyEntries: [],
+      feedbackEntries: [],
+      profile: getHeartModePresetProfile('diverse'),
+      upstreamRankByTrackID: new Map([[11, 4], [20, 0]]),
+      pinSeedFirst: false
+    }
+    const initial = rankHeartModeCandidatesWithScores({ ...options, candidateTrackIDs: [11, 20] })
+    const refill = rankHeartModeCandidatesWithScores({ ...options, candidateTrackIDs: [11] })
+    expect(initial.map(({ id }) => id)).toEqual([20, 11])
+    expect(refill[0].breakdown).toEqual(initial[1].breakdown)
   })
 
   test('reranks high-scoring candidates to satisfy artist and seed spacing when feasible', () => {
@@ -266,7 +385,7 @@ test.describe('heart mode history-aware recommendations', () => {
       rankedTrackIDs: [1, 2, 3, 4, 5],
       metadataByTrackID,
       sourceSeedByTrackID,
-      likedTrackIDs: [],
+      familiarTrackIDs: [],
       profile,
       targetCount: 5
     })
@@ -274,9 +393,9 @@ test.describe('heart mode history-aware recommendations', () => {
     expect(reranked).toEqual([1, 3, 4, 5, 2])
   })
 
-  test('caps liked tracks according to familiarity when fresh candidates are available', () => {
+  test('caps repeatedly heard tracks according to familiarity when fresh candidates are available', () => {
     const rankedTrackIDs = Array.from({ length: 60 }, (_, index) => index + 1)
-    const likedTrackIDs = rankedTrackIDs.slice(0, 30)
+    const familiarTrackIDs = rankedTrackIDs.slice(0, 30)
     const metadataByTrackID = new Map<number, HeartModeTrackMetadata>(
       rankedTrackIDs.map((id) => [id, { artistIds: [1000 + id] }])
     )
@@ -294,18 +413,18 @@ test.describe('heart mode history-aware recommendations', () => {
       rankedTrackIDs,
       metadataByTrackID,
       sourceSeedByTrackID,
-      likedTrackIDs,
+      familiarTrackIDs,
       profile,
       targetCount: 30
     })
 
     expect(reranked).toHaveLength(30)
-    expect(reranked.filter((id) => likedTrackIDs.includes(id))).toHaveLength(11)
+    expect(reranked.filter((id) => familiarTrackIDs.includes(id))).toHaveLength(11)
   })
 
   test('relaxes familiarity cap only when there are not enough fresh candidates', () => {
     const rankedTrackIDs = [1, 2, 3, 4, 5]
-    const likedTrackIDs = [1, 2, 3, 4]
+    const familiarTrackIDs = [1, 2, 3, 4]
     const profile = {
       ...getHeartModePresetProfile('explore'),
       familiarity: 15,
@@ -317,7 +436,7 @@ test.describe('heart mode history-aware recommendations', () => {
       rankedTrackIDs,
       metadataByTrackID: new Map(),
       sourceSeedByTrackID: new Map(),
-      likedTrackIDs,
+      familiarTrackIDs,
       profile,
       targetCount: 5
     })
@@ -347,7 +466,7 @@ test.describe('heart mode history-aware recommendations', () => {
       rankedTrackIDs: [1, 2, 3],
       metadataByTrackID,
       sourceSeedByTrackID,
-      likedTrackIDs: [],
+      familiarTrackIDs: [],
       profile,
       targetCount: 3
     })
@@ -443,7 +562,11 @@ test.describe('heart mode history-aware recommendations', () => {
     expect(scored[0].id).toBe(10)
     expect(scored[0].sourceSeedId).toBe(100)
     expect(scored[0].breakdown.branchPreference).toBe(0.5)
-    expect(Number.isFinite(scored[0].breakdown.total)).toBe(true)
+    expect(scored[0].breakdown.contributions).toMatchObject({
+      rankQuality: 1.4,
+      branchPreference: 0.45
+    })
+    expect(scored[0].breakdown.total).toBeCloseTo(3.7975)
   })
 
   test('records rerank decisions that explain seed-spacing moves', () => {
@@ -455,9 +578,10 @@ test.describe('heart mode history-aware recommendations', () => {
         [2, 100],
         [3, 200]
       ]),
-      likedTrackIDs: [],
+      familiarTrackIDs: [1, 2, 3],
       profile: {
         ...getHeartModePresetProfile('balanced'),
+        familiarity: 0,
         maxSameArtistDistance: 0,
         maxSameSeedDistance: 1
       },
@@ -467,6 +591,7 @@ test.describe('heart mode history-aware recommendations', () => {
     expect(result.trackIDs).toEqual([1, 3, 2])
     expect(result.decisions['3'].finalRank).toBe(1)
     expect(result.decisions['3'].movedForSeedSpacing).toBe(true)
+    expect(result.decisions['3'].familiarityDeferred).toBe(false)
   })
 
   test('keeps the Heart Mode assistant docked when DevTools changes the viewport', () => {
@@ -533,7 +658,7 @@ test.describe('heart mode history-aware recommendations', () => {
     const feedback = readSource('src/renderer/utils/playbackFeedback.ts')
     const assistant = readSource('src/renderer/components/HeartModeAssistant.vue')
     const playPage = readSource('src/renderer/views/PlayPage.vue')
-    const main = readSource('src/renderer/main.ts')
+    const main = readSource('src/renderer/main.ts') + readSource('src/renderer/utils/heartModeController.ts')
 
     expect(session).toContain('recommendationReasons')
     expect(session).toContain('boostHeartModeCurrentBranch')
@@ -551,7 +676,7 @@ test.describe('heart mode history-aware recommendations', () => {
     expect(playPage).not.toContain('<HeartModeAssistant />')
     expect(main).toContain('rankHeartModeCandidatesWithScores')
     expect(main).toContain('rerankHeartModeCandidatesWithDecisions')
-    expect(main).toContain('recordHeartModeRecommendationReasons')
+    expect(main).toContain('commitHeartModeQueue')
     expect(main).toContain('getEffectiveHeartModeProfile')
   })
 
@@ -608,7 +733,7 @@ test.describe('heart mode history-aware recommendations', () => {
       rankedTrackIDs: [2, 3],
       metadataByTrackID: new Map(),
       sourceSeedByTrackID,
-      likedTrackIDs: [],
+      familiarTrackIDs: [],
       profile,
       targetCount: 2,
       contextTrackIDs: [1]
@@ -667,7 +792,9 @@ test.describe('heart mode history-aware recommendations', () => {
     })
 
     expect(scorePlaybackFeedback(makeFeedback({}))).toBe(-4)
-    expect(scorePlaybackFeedback(makeFeedback({ endReason: 'manual-select' }))).toBe(-4)
+    expect(scorePlaybackFeedback(makeFeedback({ endReason: 'manual-select' }))).toBeNull()
+    expect(scorePlaybackFeedback(makeFeedback({ endReason: 'manual-previous' }))).toBeNull()
+    expect(scorePlaybackFeedback(makeFeedback({ endReason: 'playback-error' }))).toBeNull()
     expect(
       scorePlaybackFeedback(
         makeFeedback({ activeListenSeconds: 180, completionRatio: 0.9, endReason: 'manual-next' })
@@ -693,7 +820,7 @@ test.describe('heart mode history-aware recommendations', () => {
           likedDuringPlayback: true
         })
       )
-    ).toBe(7)
+    ).toBe(5)
     expect(
       scorePlaybackFeedback(
         makeFeedback({
@@ -704,7 +831,18 @@ test.describe('heart mode history-aware recommendations', () => {
           likedDuringPlayback: false
         })
       )
-    ).toBe(2)
+    ).toBeNull()
+    expect(
+      scorePlaybackFeedback(
+        makeFeedback({
+          activeListenSeconds: 160,
+          completionRatio: 0.8,
+          endReason: 'natural-end',
+          likedAtEnd: true,
+          likedDuringPlayback: true
+        })
+      )
+    ).toBe(7)
     expect(scorePlaybackFeedback(makeFeedback({ endReason: 'playback-error' }))).toBeNull()
     expect(
       scorePlaybackFeedback(
@@ -762,7 +900,7 @@ test.describe('heart mode history-aware recommendations', () => {
   })
 
   test('persists a cross-session cooldown and supplements candidates with multiple seeds', () => {
-    const main = readSource('src/renderer/main.ts')
+    const main = readSource('src/renderer/main.ts') + readSource('src/renderer/utils/heartModeController.ts')
     const history = readSource('src/renderer/utils/heartModeHistory.ts')
     const scorer = readSource('src/renderer/utils/heartModeScorer.ts')
     const seedSelector = readSource('src/renderer/utils/heartModeSeedSelector.ts')
@@ -775,27 +913,22 @@ test.describe('heart mode history-aware recommendations', () => {
     const player = readSource('src/renderer/store/player.ts')
     const virtualTrackList = readSource('src/renderer/components/VirtualTrackList.vue')
 
-    expect(main).toContain('await dataStore.fetchPlayHistory()')
-    expect(main).toContain('recentTracks.value.map')
-    expect(main).toContain('heartModeProfile.value.seedCount')
+    expect(main).toContain('dataStore.fetchPlayHistory()')
+    expect(main).toContain('getRecentNeteaseTrackIDs(dataStore.user.userId)')
+    expect(main).toContain('profile.seedCount')
     expect(main).toContain('const branchResults = await Promise.all(')
-    expect(main).toContain('seedTrackIDs.map(async (candidateSeedTrackID) => {')
+    expect(main).toContain('fetchHeartModeCandidatePool(')
     expect(main).toContain('recommendationsBySeed.set(')
     expect(main).toContain('interleaveHeartModeSeedCandidates(')
     expect(main).not.toContain('novelCandidateCount')
     expect(main).toContain('rankHeartModeCandidatesWithScores({')
-    expect(main).toContain('targetCount: candidateTrackIDs.length + 1')
-    expect(main).toContain('historyEntries: heartModeHistory')
+    expect(main).toContain('historyEntries: getHeartModeHistory(')
     expect(main).toContain('feedbackEntries: playbackFeedback.value')
-    expect(main).toContain(
-      'completeHeartModeTrackMetadata(scoredHeartModeTrackIDs, metadataByTrackID)'
-    )
     expect(main).toContain('rerankHeartModeCandidatesWithDecisions({')
     expect(main).toContain('likedTrackIDs,')
-    expect(main).toContain('recordHeartModeTrackIDs(initialHeartModeTrackIDs)')
-    expect(main).toContain('recordHeartModeTrackIDs(appendedTrackIDs)')
-    expect(reranker).toContain('const maxLikedCount = Math.max(')
-    expect(reranker).toContain('const familiarityCapReached = selectedLikedCount >= maxLikedCount')
+    expect(player).toContain('recordHeartModeTrackIDs([trackID], listeningAccountId.value)')
+    expect(reranker).toContain('const maxFamiliarCount = Math.max(')
+    expect(reranker).toContain('const familiarityCapReached = selectedFamiliarCount >= maxFamiliarCount')
     expect(scorer).toContain('const familiarityWeight = 0.45 * familiarityLevel')
     expect(seedSelector).toContain('interleaveHeartModeSeedCandidates')
     expect(seedSelector).toContain('for (let rank = 0; rank < maxBranchLength; rank += 1)')
@@ -838,14 +971,13 @@ test.describe('heart mode history-aware recommendations', () => {
     expect(engine).toContain('HEART_MODE_INITIAL_QUEUE_SIZE = 12')
     expect(engine).toContain('HEART_MODE_REFILL_THRESHOLD = 5')
     expect(engine).toContain('HEART_MODE_REFILL_COUNT = 8')
-    expect(main).toContain('targetCount: HEART_MODE_INITIAL_QUEUE_SIZE')
+    expect(main).toContain('replenishHeartModeRollingQueue(HEART_MODE_INITIAL_QUEUE_SIZE - 1)')
     expect(main).toContain('pinSeedFirst: false')
     expect(main).toContain('branchScoreBySeedID: getHeartModeBranchScoreMap()')
-    expect(main).toContain('playerStore.appendTracksToPlaylist(refillTrackIDs)')
-    expect(main).toContain('recordHeartModeEnqueuedTracks(appendedTrackIDs)')
+    expect(main).toContain('playerStore.updateHeartModeQueue(slots, result.trackIDs)')
     expect(main).toContain('shouldReplenishHeartModeQueue(')
     expect(feedback).toContain('applyHeartModeFeedbackToSession({')
-    expect(player).toContain('const appendTracksToPlaylist =')
+    expect(player).toContain('const updateHeartModeQueue =')
     expect(settings).not.toContain('settings.heartModeProfile.title')
     expect(settings).not.toContain('v-model="selectedHeartModeMode"')
     expect(settings).not.toContain("heartModeProfile.mode === 'custom'")
@@ -1376,7 +1508,7 @@ test.describe('desktop feature integration', () => {
     const settings = readSource('src/renderer/views/SystemSettings.vue')
     const profile = readSource('src/renderer/utils/heartModeProfile.ts')
     const session = readSource('src/renderer/utils/heartModeSession.ts')
-    const main = readSource('src/renderer/main.ts')
+    const main = readSource('src/renderer/utils/heartModeController.ts')
     const zhLocale = readSource('src/renderer/locales/zh-hans.json')
 
     expect(profile).toContain('vutronmusic-heart-mode-custom-algorithm-enabled-v1')
@@ -1433,7 +1565,7 @@ test.describe('desktop feature integration', () => {
     expect(main).toContain("replacePlaylist('intelligence', playlistID, playableTrackIDs, 0)")
     expect(main).toContain('if (!heartModeCustomAlgorithmEnabled.value) {')
     expect(main).toContain('clearCurrentHeartModeSession()')
-    expect(main).toContain('if (!heartModeCustomAlgorithmEnabled.value) return')
+    expect(main).toContain('!heartModeCustomAlgorithmEnabled.value ||')
     expect(session).toContain(
       'if (!heartModeCustomAlgorithmEnabled.value || !currentSession) return null'
     )
