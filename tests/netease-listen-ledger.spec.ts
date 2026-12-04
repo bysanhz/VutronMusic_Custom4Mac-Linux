@@ -1296,39 +1296,81 @@ test('new songs match their own baseline without spending growth on same-day leg
   expect(getNeteaseUnmatchedListenSeconds(account, day.start, day.end, day.key)).toBe(887)
 })
 
-test('matches a daily batch all at once and does not drain individual songs outside tolerance', () => {
-  const day = dailyBatchHarness('whole-batch-only')
+test('completes the entire accepted batch when its daily report grows by one minute', () => {
+  const day = dailyBatchHarness('whole-batch-report-growth')
   day.observe(6000)
-  const a = day.add(1200),
-    b = day.add(1800)
-  day.observe(7200)
-  expect([day.unconfirmed(a), day.unconfirmed(b)]).toEqual([1200, 1800])
-  const c = day.add(2400)
-  day.observe(9600)
-  expect([day.unconfirmed(a), day.unconfirmed(b), day.unconfirmed(c)]).toEqual([1200, 1800, 2400])
-  day.observe(11400)
+  const a = day.add(1200)
+  const b = day.add(1800)
+  day.observe(6060)
+  expect([day.unconfirmed(a), day.unconfirmed(b)]).toEqual([0, 0])
   expect(day.totals().accepted).toBe(0)
+
+  const next = day.add(2400)
+  day.observe(6060)
+  expect(day.unconfirmed(next)).toBe(2400)
+  day.observe(6120)
+  expect(day.unconfirmed(next)).toBe(0)
 })
 
-test('ten-minute tolerance belongs to the whole batch rather than accumulating per song', () => {
-  const day = dailyBatchHarness('batch-rounding-budget')
-  day.observe(10000)
-  const ids = Array.from({ length: 5 }, () => day.add(181))
-  day.observe(10304) // Batch target 10905: a 601-second difference remains unmatched.
-  expect(ids.map(day.unconfirmed)).toEqual([181, 181, 181, 181, 181])
-  day.observe(10306) // A 599-second difference is inside the selected tolerance.
-  expect(ids.map(day.unconfirmed)).toEqual([0, 0, 0, 0, 0])
-})
-
-for (const difference of [-601, -600, -599, 0, 599, 600, 601]) {
-  test(`batch matching uses a strict ten-minute boundary at difference ${difference}s`, () => {
-    const day = dailyBatchHarness(`ten-minute-boundary-${difference}`)
+for (const growth of [-60, 0, 1, 60, 2020, 36_000]) {
+  test(`daily batch completion depends on positive report growth of ${growth}s`, () => {
+    const day = dailyBatchHarness(`daily-growth-${growth}`)
     day.observe(10000)
     const id = day.add(1200)
-    day.observe(11200 + difference)
-    expect(day.unconfirmed(id)).toBe(Math.abs(difference) < 600 ? 0 : 1200)
+    day.observe(10000 + growth)
+    expect(day.unconfirmed(id)).toBe(growth > 0 ? 0 : 1200)
   })
 }
+
+test('completes the reported 38m20s batch despite extra listening on another device', () => {
+  const day = dailyBatchHarness('multi-device-38m20s')
+  day.observe(0)
+  const ids = Array.from({ length: 10 }, () => day.add(230))
+  day.observe(4320) // Account daily report also includes 33m40s from another device.
+  expect(ids.map(day.unconfirmed)).toEqual(Array(10).fill(0))
+  expect(day.totals().accepted).toBe(0)
+  expect(
+    getNeteaseListenLedgerTotals('multi-device-38m20s', day.start, day.end, 'month:2026-11')
+      .accepted
+  ).toBe(0)
+})
+
+test('an unchanged daily total equal to local uploads still requires report growth', () => {
+  const day = dailyBatchHarness('equal-daily-total-without-growth')
+  day.observe(120)
+  const id = day.add(120)
+  day.observe(120)
+  expect(day.unconfirmed(id)).toBe(120)
+  day.observe(180)
+  expect(day.unconfirmed(id)).toBe(0)
+})
+
+test('a growing unsent draft does not block uploaded batches or reuse their report growth', () => {
+  const accountId = 'growing-draft-with-accepted-batch'
+  const day = dailyBatchHarness(accountId)
+  day.observe(0)
+  const uploaded = day.add(2300)
+  const [draft] = recordNeteaseListenSegment({
+    accountId,
+    sessionId: 'still-playing',
+    startedAt: day.start + 1000,
+    endedAt: day.start + 121000,
+    seconds: 120,
+    params
+  })
+  day.observe(4320)
+  expect(day.unconfirmed(uploaded)).toBe(0)
+  expect(day.totals().pending).toBe(120)
+  expect(day.unconfirmed(draft.id)).toBe(120)
+
+  claimPendingNeteaseListenEntries({ accountId, force: true })
+  prepareNeteaseListenReportBatch([draft.id])
+  markNeteaseListenEntryAccepted(draft.id)
+  day.observe(4320)
+  expect(day.unconfirmed(draft.id)).toBe(120)
+  day.observe(4380)
+  expect(day.unconfirmed(draft.id)).toBe(0)
+})
 
 test('the reported 89-second receipt matches a 173-minute daily report against its 166-minute baseline', () => {
   const day = dailyBatchHarness('reported-89-second-receipt')
@@ -1338,7 +1380,7 @@ test('the reported 89-second receipt matches a 173-minute daily report against i
   expect(day.unconfirmed(id)).toBe(0)
 })
 
-test('a widened tolerance still requires growth beyond the pre-upload report baseline', () => {
+test('an unchanged report leaves the uploaded batch awaiting completion', () => {
   const day = dailyBatchHarness('ten-minute-no-report-growth')
   day.observe(9960)
   const id = day.add(89)

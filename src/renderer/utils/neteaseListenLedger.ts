@@ -105,10 +105,6 @@ const LEGACY_OUTBOX_KEY = 'vutronmusic-netease-scrobble-outbox-v1'
 const PERSIST_INTERVAL_MS = 5000
 const MIN_RETRY_MS = 15_000
 const MAX_RETRY_MS = 30 * 60_000
-// User-selected batch matching tolerance, applied once to the whole daily batch.
-// This is a local reconciliation policy, not an upstream acknowledgement.
-const BATCH_REPORT_TOLERANCE_SECONDS = 10 * 60
-
 const canReadLocalStorage = (): boolean =>
   typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function'
 
@@ -943,8 +939,9 @@ export const reconcileNeteaseListenReport = (options: {
   const accountId = normalizeAccountId(options.accountId)
   const baselineKey = `${accountId}:${options.periodKey}`
   const previous = Number(remoteBaselines[baselineKey])
-  // Aggregate increases have no per-upload identity. Never spend them FIFO on
-  // old receipts. Only a complete daily batch can match its own pre-upload target.
+  // User-selected completion policy: a successful daily upload batch completes
+  // once its dated account report grows past the pre-upload baseline. Growth may
+  // include other devices and does not establish per-song upstream accounting.
   const entries = [...neteaseListenEntries.value]
   let changed = false
   let windowChanged = false
@@ -961,20 +958,21 @@ export const reconcileNeteaseListenReport = (options: {
         )
       : []
     const accepted = members.filter((entry) => entry.status === 'accepted')
-    const seconds = accepted.reduce((total, entry) => total + entry.seconds, 0)
+    // A growing, unsent playback draft must not hold an uploaded batch open.
+    // prepareNeteaseListenReportBatch attaches it to the current baseline when
+    // it is eventually submitted. In-flight and failed uploads still belong.
+    const uploads = members.filter(
+      (entry) => entry.status !== 'pending' || entry.reportAttemptedAt || entry.attempts > 0
+    )
     const freshReading = !Number.isFinite(previous) || remoteSeconds >= previous
     const ready =
       window &&
       freshReading &&
       snapshotAt >= window.observedAt &&
       accepted.length > 0 &&
-      accepted.length === members.length &&
+      accepted.length === uploads.length &&
       accepted.every((entry) => (entry.acceptedAt || entry.updatedAt) <= snapshotAt)
-    // Ten-minute matching tolerance for the WHOLE batch, never per song.
-    const matches =
-      ready &&
-      remoteSeconds > window.baselineSeconds &&
-      Math.abs(remoteSeconds - (window.baselineSeconds + seconds)) < BATCH_REPORT_TOLERANCE_SECONDS
+    const matches = ready && remoteSeconds > window.baselineSeconds
     if (matches) {
       const ids = new Set(accepted.map((entry) => entry.id))
       for (let index = 0; index < entries.length; index++) {
@@ -1010,7 +1008,7 @@ export const reconcileNeteaseListenReport = (options: {
       }
       windowChanged = true
     }
-    const settled = members.every(
+    const settled = uploads.every(
       (entry) =>
         entry.status === 'accepted' &&
         (matches || (Number(entry.confirmedByPeriod[options.periodKey]) || 0) >= entry.seconds)
@@ -1036,7 +1034,12 @@ export const reconcileNeteaseListenReport = (options: {
       (entry) =>
         entry.accountId === accountId && entry.status === 'accepted' && entry.dateKey === dayKey
     )
-    const acceptedIds = new Set(acceptedForDay.map((entry) => entry.id))
+    // Legacy receipts without a pre-upload baseline retain the dated-total
+    // reconciliation path. Anchored batches must observe growth, even if the
+    // unchanged daily total happens to equal this device's uploaded seconds.
+    const acceptedIds = new Set(
+      acceptedForDay.filter((entry) => !entry.reportWindowId).map((entry) => entry.id)
+    )
     const localSeconds = acceptedForDay.reduce((total, entry) => total + entry.seconds, 0)
     // The first read may ALREADY include the day's uploads. Compare the full
     // dated total, including today, instead of waiting for future-song growth.

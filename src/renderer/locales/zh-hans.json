@@ -1085,8 +1085,8 @@
       "dateAuditReason": {
         "missingReport": "该日期尚无有效日报，继续读取对应日期报表。",
         "baselineMissing": "旧记录缺少上传前基准，正在以同一天的完整账目核对。",
-        "batchPending": "等待该日期整批上报与报表吻合。",
-        "matched": "该日期已按完整日报或上报批次基准核对。"
+        "batchPending": "等待该日期的日报时长高于上报前基准。",
+        "matched": "该日期已完成核对；上报批次以同日日报增长为准。"
       },
       "syncStatusTitle": "本月同步",
       "pendingSynced": "本月无待处理时长",
@@ -1096,7 +1096,7 @@
       "pendingUnsubmittedLabel": "待发",
       "pendingUnsubmittedHelp": "达到有效播放门槛后，已收听但尚未提交的时长按秒更新。",
       "pendingSubmittedLabel": "待核",
-      "pendingSubmittedHelp": "已提交网易云，按同日上报批次核对；整批报表吻合后一次确认。",
+      "pendingSubmittedHelp": "已成功上报，等待同一天的云端日报时长增加。",
       "pendingSyncedLabel": "完成",
       "pendingSyncedHelp": "待发和待核都为 0 时亮起。",
       "refreshHint": "提交当前歌曲尚未上报的收听时长并重试历史失败记录，再重新读取网易云统计，短时确认远端是否已落库。",

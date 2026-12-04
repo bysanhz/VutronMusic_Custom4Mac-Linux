@@ -1085,8 +1085,8 @@
       "dateAuditReason": {
         "missingReport": "No valid report for this date yet. Retrying the dated report.",
         "baselineMissing": "Older receipts lack a pre-upload baseline. Reconciling the complete day.",
-        "batchPending": "Waiting for this day’s upload batch to match its report.",
-        "matched": "Reconciled using the complete day or its pre-upload batch baseline."
+        "batchPending": "Waiting for this day’s report duration to exceed its pre-upload baseline.",
+        "matched": "Reconciled. Upload batches complete when their same-day report grows."
       },
       "syncStatusTitle": "Monthly sync",
       "pendingSynced": "No pending time this month",
@@ -1096,7 +1096,7 @@
       "pendingUnsubmittedLabel": "To send",
       "pendingUnsubmittedHelp": "Once the playback threshold is met, recorded but unsent time updates each second.",
       "pendingSubmittedLabel": "Awaiting",
-      "pendingSubmittedHelp": "Sent to NetEase. Each daily upload batch is matched as a whole against its report.",
+      "pendingSubmittedHelp": "Uploaded successfully. Waiting for the same day’s cloud report duration to increase.",
       "pendingSyncedLabel": "Complete",
       "pendingSyncedHelp": "Lights up when neither of the first two states has pending time.",
       "refreshHint": "Submit the current track and retry earlier failed reports, then reload NetEase statistics and briefly confirm the remote update.",

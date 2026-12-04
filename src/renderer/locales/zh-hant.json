@@ -1085,8 +1085,8 @@
       "dateAuditReason": {
         "missingReport": "該日期尚無有效日報，繼續讀取對應日期報表。",
         "baselineMissing": "舊記錄缺少上報前基準，正在以同一天的完整帳目核對。",
-        "batchPending": "等待該日期整批上報與報表吻合。",
-        "matched": "該日期已按完整日報或上報批次基準核對。"
+        "batchPending": "等待該日期的日報時長高於上報前基準。",
+        "matched": "該日期已完成核對；上報批次以同日日報增長為準。"
       },
       "syncStatusTitle": "本月同步",
       "pendingSynced": "本月無待處理時長",
@@ -1096,7 +1096,7 @@
       "pendingUnsubmittedLabel": "待發",
       "pendingUnsubmittedHelp": "達到有效播放門檻後，已收聽但尚未提交的時長逐秒更新。",
       "pendingSubmittedLabel": "待核",
-      "pendingSubmittedHelp": "已提交網易雲，按同日上報批次核對；整批報表吻合後一次確認。",
+      "pendingSubmittedHelp": "已成功上報，等待同一天的雲端日報時長增加。",
       "pendingSyncedLabel": "完成",
       "pendingSyncedHelp": "待發和待核都為 0 時亮起。",
       "refreshHint": "提交目前歌曲尚未上報的收聽時長並重試歷史失敗記錄，再重新讀取網易雲統計，短時間確認遠端是否已落庫。",
