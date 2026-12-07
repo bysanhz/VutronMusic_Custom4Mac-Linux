@@ -10,6 +10,7 @@ import { readLinuxAppProcessMemory } from '../src/main/linuxProcessMemory'
 import { getHeartModePresetProfile } from '../src/renderer/utils/heartModeProfile'
 import { scoreHeartModeCandidate } from '../src/renderer/utils/heartModeScorer'
 import { inspectFontLayout } from './helpers/fontLayoutAudit'
+import { AUDIO_LEVELS } from '../src/shared/playbackInfo'
 
 let server: ViteDevServer
 let directory: string
@@ -200,13 +201,57 @@ test('playback details expose actual quality and source, explain substitutions a
   await play([1])
   await expect.poll(playing).toBe(true)
   const details = page.locator('.playback-details')
-  await expect(details.locator('summary')).toContainText('Lossless')
-  await expect(details.locator('summary')).toContainText('NetEase')
-  await details.locator('summary').click()
+  const badge = details.locator(':scope > summary')
+  await expect(badge).toHaveText('LL')
+  await expect(badge).toHaveAccessibleName('Playback details · Lossless · NetEase')
+  const originalURL = page.url()
+  await badge.click()
   await expect(details.locator('.quality-note')).toContainText(
     'Requested Hi-Res; this track returned Lossless.'
   )
   await expect(details.locator('.audio-format')).toContainText('WAV')
+  await expect(details.locator('.diagnosis-result')).toHaveCount(0)
+  await expect(details.locator('.quality-options-hint')).toContainText('tries lower options')
+  const qualityOptions = details.locator('.quality-option')
+  await expect(qualityOptions.nth(-2)).toHaveAttribute('data-quality', 'sky')
+  await expect(qualityOptions.last()).toHaveAttribute('data-quality', 'jymaster')
+  const guide = details.locator('.quality-guide')
+  const qualityGuideToggle = guide.locator('summary')
+  await expect(guide.getByText('Vinyl SVIP benefits.')).toBeHidden()
+  await qualityGuideToggle.click()
+  await expect(guide.getByText(/Vinyl membership progress/)).toBeVisible()
+  await expect(guide.locator('dt:has(+ dd:text-is("Vinyl VIP benefits."))')).toHaveText(
+    'Lossless · Hi-Res · Spatial Audio'
+  )
+  await expect(guide.locator('dt:has(+ dd:text-is("Vinyl SVIP benefits."))')).toHaveText(
+    'Vivid Audio · Surround Audio · Master'
+  )
+  await qualityGuideToggle.click()
+  const choice = details.locator('.quality-option[data-quality="hires"]')
+  const popoverHeader = details.locator('.playback-popover header')
+  await popoverHeader.hover()
+  await expect(choice.locator('input')).not.toBeChecked()
+  const restingStyle = await choice.evaluate((element) => {
+    const style = getComputedStyle(element)
+    return { fill: style.backgroundColor, shadow: style.boxShadow }
+  })
+  await choice.hover()
+  const hoverFill = await choice.evaluate((element) => getComputedStyle(element).backgroundColor)
+  expect(hoverFill).not.toBe(restingStyle.fill)
+  await choice.click()
+  await popoverHeader.hover()
+  await expect(choice.locator('input')).toBeChecked()
+  await expect(choice).not.toHaveCSS('background-color', restingStyle.fill)
+  await expect(choice).not.toHaveCSS('background-color', hoverFill)
+  await expect(choice).not.toHaveCSS('box-shadow', restingStyle.shadow)
+  expect(await page.evaluate(() => (window as any).playbackProbe.settings.general.musicQuality)).toBe('hires')
+  await expect.poll(() => page.evaluate(() => (window as any).playbackProbe.sent.some(
+    ({ channel, data }) => channel === 'setStoreSettings' && data?.musicQuality === 'hires'
+  ))).toBe(true)
+  await expect(page).toHaveURL(originalURL)
+  await expect(badge).toHaveText('LL')
+  await expect.poll(playing).toBe(true)
+  await details.locator('.diagnostic-disclosure > summary').click()
   await expect(details.locator('.diagnosis-result')).toHaveText(
     'The most recent official source request succeeded.'
   )
@@ -636,15 +681,47 @@ test('the real player bar and settings remain usable at desktop widths in light 
   await play([1])
   await expect.poll(playing).toBe(true)
   const badge = page.locator('.playback-details > summary')
-  await expect(badge).toContainText('Lossless')
-  expect((await badge.boundingBox())!.width).toBeGreaterThan(70)
+  await expect(badge).toHaveText('LL')
+  const queue = page.locator('.player .rainbow-queue-control')
+  const badgeBox = (await badge.boundingBox())!
+  const queueBox = (await queue.boundingBox())!
+  expect(badgeBox.width).toBeGreaterThanOrEqual(queueBox.width)
+  expect(badgeBox.height).toBeCloseTo(queueBox.height, 0)
+  const label = badge.locator('.quality-badge-label')
+  expect((await label.boundingBox())!.height).toBeLessThan(badgeBox.height)
+  await expect(label).toHaveCSS('transform', 'none')
+  const iconBox = (await queue.locator('svg').boundingBox())!
+  expect(await label.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeCloseTo(iconBox.height, 0)
   await badge.click()
   await expect(page.locator('.quality-note')).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('playback-details-light.png') })
   await page.evaluate(() => document.body.setAttribute('data-theme', 'dark'))
   await page.screenshot({ path: testInfo.outputPath('playback-details-dark.png') })
-  await page.getByRole('button', { name: 'Open audio settings' }).click()
+  const losslessAccent = await page.locator('.quality-option[data-quality="lossless"]').evaluate(
+    (element) => getComputedStyle(element).color
+  )
+  const qualitySwatches = await page.locator('.quality-option').evaluateAll((options) =>
+    options.map((option) => getComputedStyle(option).getPropertyValue('--quality-swatch'))
+  )
+  expect(new Set(qualitySwatches).size).toBe(AUDIO_LEVELS.length)
+  await badge.press('Escape')
+  await page.evaluate(() => (window as any).playbackProbe.navigate('/settings?section=music'))
   await expect(page.locator('.settings-header')).toBeVisible()
+  const qualitySetting = page.locator('.quality-setting-select')
+  await qualitySetting.locator('.custom-select').click()
+  const qualityItems = qualitySetting.locator('.custom-dropdown .audio-quality-accent')
+  await expect(qualityItems).toHaveCount(AUDIO_LEVELS.length)
+  await expect(qualityItems.nth(-2)).toHaveAttribute('data-quality', 'sky')
+  await expect(qualityItems.last()).toHaveAttribute('data-quality', 'jymaster')
+  const settingsSwatches = await qualityItems.evaluateAll((items) =>
+    items.map((item) => {
+      const dot = getComputedStyle(item, '::before')
+      return dot.content === '""' ? dot.getPropertyValue('--quality-swatch') : ''
+    })
+  )
+  expect(settingsSwatches).toEqual(qualitySwatches)
+  await expect(qualitySetting.locator('.custom-dropdown [data-quality="lossless"]')).toHaveCSS('color', losslessAccent)
+  await qualitySetting.locator('.custom-select').press('Escape')
   await page.getByRole('searchbox', { name: 'Search settings' }).fill('diagnostics')
   await page.getByRole('button', { name: 'Maintenance & updates', exact: true }).click()
   await expect(page.locator('.system-settings .playback-diagnostics')).toBeVisible()
@@ -677,6 +754,45 @@ test('the real player bar and settings remain usable at desktop widths in light 
   expect(matchBox.y).toBeGreaterThanOrEqual(contentBox.y)
   expect(matchBox.y + matchBox.height).toBeLessThanOrEqual(contentBox.y + contentBox.height)
   expect((await page.locator('.settings-header').boundingBox())!.y).toBeCloseTo(headerBefore.y, 0)
+
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(650, 700))
+  for (const { locale, theme, unknownBadge } of [
+    { locale: 'zh', theme: 'light', unknownBadge: '未知' },
+    { locale: 'zht', theme: 'dark', unknownBadge: '未知' },
+    { locale: 'en', theme: 'dark', unknownBadge: 'UNK' }
+  ]) {
+    const samples = await badge.evaluate(async (element, { locale, theme, levels }) => {
+      const probe = (window as any).playbackProbe
+      const quality = probe.player.currentTrack.audioQuality
+      const makeSample = async (actual?: string) => {
+        probe.player.currentTrack.audioQuality = { ...quality, actual }
+        await new Promise(requestAnimationFrame)
+        const label = element.querySelector('.quality-badge-label')!
+        const frame = label.getBoundingClientRect()
+        const text = document.createRange()
+        text.selectNodeContents(label)
+        return {
+          level: element.getAttribute('data-quality'),
+          color: getComputedStyle(element).color,
+          scheme: getComputedStyle(element).colorScheme,
+          fits: text.getBoundingClientRect().width < frame.width,
+          text: element.textContent?.trim()
+        }
+      }
+      probe.language(locale)
+      document.body.dataset.theme = theme
+      const result = []
+      for (const level of levels) result.push(await makeSample(level))
+      result.push(await makeSample())
+      probe.player.currentTrack.audioQuality = quality
+      return result
+    }, { locale, theme, levels: AUDIO_LEVELS })
+    expect(samples.map((sample) => sample.level)).toEqual([...AUDIO_LEVELS, null])
+    expect(new Set(samples.map((sample) => sample.color)).size).toBe(samples.length)
+    expect(samples.every((sample) => sample.scheme === theme)).toBe(true)
+    expect(samples.every((sample) => sample.fits && sample.text)).toBe(true)
+    expect(samples.at(-1)?.text).toBe(unknownBadge)
+  }
   expect(errors).toEqual([])
 })
 
@@ -828,8 +944,7 @@ test('settings search opens nested controls and alternative sources keep advance
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1400, 900))
   await page.goto(page.url() + '?ui=1')
   await play([1])
-  await page.locator('.playback-details > summary').click()
-  await page.getByRole('button', { name: 'Open audio settings' }).click()
+  await page.evaluate(() => (window as any).playbackProbe.navigate('/settings?section=music'))
   const search = page.getByRole('searchbox', { name: 'Search settings' })
   const categories = page.locator('.settings-workspace > aside')
   await expect(categories.getByRole('button')).toHaveCount(8)
@@ -893,8 +1008,7 @@ test('settings search opens nested controls and alternative sources keep advance
 test('rainbow settings use readable category accents across themes and desktop widths', async ({}, testInfo) => {
   await page.goto(page.url() + '?ui=1')
   await play([1])
-  await page.locator('.playback-details > summary').click()
-  await page.getByRole('button', { name: 'Open audio settings' }).click()
+  await page.evaluate(() => (window as any).playbackProbe.navigate('/settings?section=music'))
   await page.evaluate(() => {
     for (const color of (window as any).playbackProbe.settings.theme.colors) {
       color.selected = color.name === 'rainbow'

@@ -4,21 +4,26 @@
     ref="root"
     class="playback-details"
     @click.stop
-    @toggle="opened = Boolean(root?.open)"
-    @keydown.esc.stop="close"
+    @toggle="syncOpenState"
+    @keydown.esc.stop.prevent="closeAndFocus"
   >
-    <summary :title="t('playbackInfo.details')" :aria-label="t('playbackInfo.details')">
-      <span>{{ badge }}</span
-      ><span class="source-label"> · {{ t(`playbackInfo.source.${info.source}`) }}</span>
+    <summary
+      ref="trigger"
+      class="quality-summary audio-quality-accent"
+      :data-quality="badgeLevel"
+      :title="badgeDescription"
+      :aria-label="badgeDescription"
+    >
+      <strong class="quality-badge-label">{{ badge }}</strong>
     </summary>
     <section v-if="opened" class="playback-popover" :aria-label="t('playbackInfo.details')">
       <header
         ><strong>{{ t('playbackInfo.details') }}</strong
-        ><button type="button" :aria-label="t('playbackInfo.close')" @click="close"
+        ><button type="button" :aria-label="t('playbackInfo.close')" @click="closeAndFocus"
           >×</button
         ></header
       >
-      <p class="actual-quality">{{
+      <p class="actual-quality audio-quality-accent" :data-quality="info.actual">{{
         info.actual ? t(`playbackInfo.quality.${info.actual}`) : t('playbackInfo.unknownQuality')
       }}</p>
       <p
@@ -35,10 +40,42 @@
         t('playbackInfo.unknownQualityHint')
       }}</p>
       <p class="audio-format">{{ formatDetails || '—' }}</p>
-      <PlaybackDiagnostics />
-      <button type="button" class="settings-link" @click="openSettings">{{
-        t('playbackInfo.openSettings')
-      }}</button>
+      <fieldset class="quality-options" aria-describedby="quality-options-hint">
+        <legend>{{ t('playbackInfo.preferredQuality') }}</legend>
+        <div class="quality-grid">
+          <label
+            v-for="level in AUDIO_LEVELS"
+            :key="level"
+            class="quality-option audio-quality-accent"
+            :data-quality="level"
+          >
+            <input
+              v-model="general.musicQuality"
+              type="radio"
+              name="player-audio-quality"
+              :value="level"
+            />
+            {{ t(`playbackInfo.quality.${level}`) }}
+          </label>
+        </div>
+        <p id="quality-options-hint" class="quality-options-hint">{{
+          t('playbackInfo.preferredQualityHint')
+        }}</p>
+      </fieldset>
+      <details class="quality-guide">
+        <summary>{{ t('playbackInfo.qualityGuide.title') }}</summary>
+        <p>{{ t('playbackInfo.qualityGuide.accountLevel') }}</p>
+        <dl>
+          <template v-for="(levels, group) in qualityGuide" :key="group">
+            <dt>{{ levels.map((level) => t(`playbackInfo.quality.${level}`)).join(' · ') }}</dt>
+            <dd>{{ t(`playbackInfo.qualityGuide.${group}`) }}</dd>
+          </template>
+        </dl>
+      </details>
+      <details class="diagnostic-disclosure" @toggle.stop="syncDiagnosticsState">
+        <summary>{{ t('playbackInfo.diagnostics') }}</summary>
+        <PlaybackDiagnostics v-if="diagnosticsOpened" compact />
+      </details>
     </section>
   </details>
 </template>
@@ -46,23 +83,45 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { usePlayerStore } from '../store/player'
-import { playbackInfo } from '../../shared/playbackInfo'
+import { useSettingsStore } from '../store/settings'
+import { AUDIO_LEVELS, playbackInfo, type AudioLevel } from '../../shared/playbackInfo'
 import PlaybackDiagnostics from './PlaybackDiagnostics.vue'
 const { t } = useI18n()
-const router = useRouter()
+const qualityGuide = {
+  basic: ['standard', 'higher', 'exhigh'],
+  vip: ['lossless', 'hires', 'jyeffect'],
+  svip: ['vivid', 'sky', 'jymaster']
+} satisfies Record<string, AudioLevel[]>
 const { currentTrack, playbackRecovery } = storeToRefs(usePlayerStore())
+const { general } = storeToRefs(useSettingsStore())
 const root = ref<HTMLDetailsElement | null>(null)
+const trigger = ref<HTMLElement | null>(null)
 const opened = ref(false)
+const diagnosticsOpened = ref(false)
 const info = computed(() => playbackInfo(currentTrack.value))
-const badge = computed(() =>
+const resolvingSource = computed(() =>
   ['loading', 'retrying'].includes(playbackRecovery.value.phase)
-    ? t(`playbackInfo.issue.${playbackRecovery.value.phase}`)
-    : info.value.actual
-      ? t(`playbackInfo.quality.${info.value.actual}`)
-      : info.value.format || t('playbackInfo.qualityUnknownShort')
+)
+const badgeLevel = computed(() => (resolvingSource.value ? undefined : info.value.actual))
+const badge = computed(() =>
+  resolvingSource.value
+    ? '…'
+    : badgeLevel.value
+      ? t(`playbackInfo.qualityBadge.${badgeLevel.value}`)
+      : t('playbackInfo.qualityBadge.unknown')
+)
+const badgeDescription = computed(() =>
+  [
+    t('playbackInfo.details'),
+    resolvingSource.value
+      ? t(`playbackInfo.issue.${playbackRecovery.value.phase}`)
+      : badgeLevel.value
+        ? t(`playbackInfo.quality.${badgeLevel.value}`)
+        : t('playbackInfo.qualityUnknownShort'),
+    t(`playbackInfo.source.${info.value.source}`)
+  ].join(' · ')
 )
 const formatDetails = computed(() =>
   [
@@ -77,12 +136,19 @@ const formatDetails = computed(() =>
 const close = () => {
   if (root.value) root.value.open = false
 }
+const closeAndFocus = () => {
+  close()
+  trigger.value?.focus({ preventScroll: true })
+}
+const syncOpenState = () => {
+  opened.value = Boolean(root.value?.open)
+  if (!opened.value) diagnosticsOpened.value = false
+}
+const syncDiagnosticsState = (event: Event) => {
+  diagnosticsOpened.value = (event.currentTarget as HTMLDetailsElement).open
+}
 const outside = (event: PointerEvent) => {
   if (root.value && !root.value.contains(event.target as Node)) close()
-}
-const openSettings = () => {
-  close()
-  void router.push({ path: '/settings', query: { section: 'music' } })
 }
 onMounted(() => document.addEventListener('pointerdown', outside))
 onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
@@ -94,23 +160,44 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
   position: relative;
   min-width: 0;
   font-size: 11px;
-  margin-right: 8px;
 }
-summary {
-  display: block;
-  max-width: 150px;
-  padding: 5px 8px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.quality-summary {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-width: var(--player-center-slot, 38px);
+  height: var(--player-center-slot, 38px);
   white-space: nowrap;
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
   cursor: pointer;
-  color: var(--color-secondary);
+  font-family:
+    'Yuanti SC', 'Yuanti TC', YouYuan, 'Hiragino Maru Gothic ProN', 'Arial Rounded MT Bold',
+    ui-rounded, system-ui, sans-serif;
+  font-size: var(--player-control-icon, 18px);
+  font-weight: 600;
+  line-height: 1;
   list-style: none;
 }
-summary::-webkit-details-marker {
+.quality-badge-label {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-height: calc(1em + 8px);
+  min-width: 22px;
+  padding-inline: 4px;
+  font: inherit;
+  border: 1px solid color-mix(in srgb, var(--quality-swatch) 65%, transparent);
+  border-radius: 7px;
+  background: var(--quality-fill);
+}
+.quality-summary:hover .quality-badge-label,
+.playback-details[open] .quality-badge-label {
+  background: var(--quality-fill-active);
+}
+.quality-summary::-webkit-details-marker {
   display: none;
+}
+.player .playback-details {
+  position: static;
 }
 summary:focus-visible,
 button:focus-visible {
@@ -124,7 +211,7 @@ button:focus-visible {
   width: min(340px, calc(100vw - 32px));
   max-height: min(560px, calc(100vh - 110px));
   overflow: auto;
-  padding: 18px;
+  padding: 12px 14px;
   box-sizing: border-box;
   border-radius: 14px;
   background: var(--color-body-bg);
@@ -132,6 +219,10 @@ button:focus-visible {
   border: 1px solid var(--color-border);
   box-shadow: 0 8px 32px #0003;
   font-size: 13px;
+}
+.player .playback-popover {
+  right: clamp(12px, 4vw, 44px);
+  bottom: calc(100% + 8px);
 }
 header {
   display: flex;
@@ -150,27 +241,106 @@ header button {
   font-size: 22px;
 }
 p {
-  margin: 10px 0;
-  line-height: 1.6;
+  margin: 4px 0;
+  line-height: 1.4;
 }
 .actual-quality {
-  font-size: 20px;
-  font-weight: 600;
+  font-weight: 650;
 }
 .quality-note,
+.quality-options-hint,
 .audio-format {
   color: var(--color-secondary);
   font-size: 12px;
 }
-.settings-link {
-  padding: 6px 0;
+.quality-options {
+  min-width: 0;
+  margin: 10px 0 0;
+  padding: 0;
+  border: 0;
 }
-@media (max-width: 1100px) {
-  .source-label {
-    display: none;
+.quality-options legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-weight: 650;
+}
+.quality-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+.quality-option {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 4px;
+  min-height: 30px;
+  box-sizing: border-box;
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: anywhere;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--quality-swatch) var(--rainbow-pill-rest, 8%), transparent);
+  box-shadow: inset 0 -2px
+    color-mix(in srgb, var(--quality-swatch) var(--rainbow-pill-line, 38%), transparent);
+  cursor: pointer;
+
+  &:hover {
+    background: color-mix(
+      in srgb,
+      var(--quality-swatch) var(--rainbow-pill-hover, 16%),
+      transparent
+    );
+    box-shadow: inset 0 -2px color-mix(in srgb, var(--quality-swatch) 68%, transparent);
   }
-  summary {
-    max-width: 82px;
+  &:active,
+  &:has(input:checked) {
+    background: color-mix(in srgb, var(--quality-swatch) 32%, transparent);
+    box-shadow: inset 0 -3px var(--quality-swatch);
   }
+  &:has(input:checked) {
+    font-weight: 650;
+  }
+  &:has(input:focus-visible) {
+    outline: 2px solid var(--quality-ink);
+    outline-offset: 1px;
+  }
+  input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+  }
+}
+.quality-guide,
+.diagnostic-disclosure {
+  margin-top: 8px;
+  border-top: 1px solid var(--color-border);
+}
+.quality-guide > summary,
+.diagnostic-disclosure > summary {
+  padding-top: 6px;
+  cursor: pointer;
+}
+.quality-guide p,
+.quality-guide dl {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.quality-guide dl {
+  margin: 6px 0 0;
+}
+.quality-guide dt {
+  margin-top: 6px;
+  font-weight: 650;
+}
+.quality-guide p,
+.quality-guide dd {
+  color: var(--color-secondary);
+}
+.quality-guide dd {
+  margin: 0;
+  line-height: 1.4;
 }
 </style>

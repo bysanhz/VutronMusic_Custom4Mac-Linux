@@ -1,7 +1,11 @@
 <template>
-  <section class="playback-diagnostics" :aria-label="t('playbackInfo.diagnostics')">
+  <section
+    class="playback-diagnostics"
+    :class="{ compact }"
+    :aria-label="t('playbackInfo.diagnostics')"
+  >
     <div class="diagnostic-heading">
-      <strong>{{ t('playbackInfo.diagnostics') }}</strong>
+      <strong v-if="!compact">{{ t('playbackInfo.diagnostics') }}</strong>
       <button type="button" :disabled="pending" @click="refresh">{{
         t('playbackInfo.refresh')
       }}</button>
@@ -44,6 +48,8 @@ import { usePlayerStore } from '../store/player'
 import { useDataStore } from '../store/data'
 import { playbackDiagnosis } from '../../shared/playbackDiagnosis'
 import { BUILD_INFO } from '../../shared/buildInfo'
+
+defineProps<{ compact?: boolean }>()
 
 const { t } = useI18n()
 const { currentTrack, playbackRecovery } = storeToRefs(usePlayerStore())
@@ -101,6 +107,18 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
+}
+.playback-diagnostics.compact {
+  padding: 4px 0 0;
+  border-top: none;
+
+  .diagnostic-heading {
+    justify-content: flex-end;
+  }
+
+  p {
+    margin-block: 4px;
+  }
 }
 button {
   color: var(--color-primary);

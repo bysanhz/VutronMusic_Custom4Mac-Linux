@@ -1,0 +1,34 @@
+@use 'sass:list';
+
+.audio-quality-accent {
+  --quality-ink: light-dark(#555e69, #c3cbd5);
+  --quality-swatch: #8c96a3;
+  --quality-fill: color-mix(in srgb, var(--quality-swatch) 16%, transparent);
+  --quality-fill-active: color-mix(in srgb, var(--quality-swatch) 26%, transparent);
+  color-scheme: light;
+  color: var(--quality-ink);
+}
+
+body[data-theme='dark'] .audio-quality-accent {
+  color-scheme: dark;
+}
+
+// Light and dark text colors share a brighter swatch for borders, fills and markers.
+$quality-colors: (
+  standard: #991536 #ffb2c4 #e12857,
+  higher: #823800 #ffd0a9 #ff781e,
+  exhigh: #695000 #ffea8d #edbb18,
+  lossless: #005332 #a1ffd1 #16be77,
+  hires: #00506a #8cf3ff #08b6d4,
+  jyeffect: #0a407e #b2daff #238df2,
+  vivid: #302380 #bbb9ff #6152e8,
+  sky: #652492 #e1bcff #a64cec,
+  jymaster: #82125e #ffa8e2 #e644ab
+);
+
+@each $level, $colors in $quality-colors {
+  .audio-quality-accent[data-quality='#{$level}'] {
+    --quality-ink: light-dark(#{list.nth($colors, 1)}, #{list.nth($colors, 2)});
+    --quality-swatch: #{list.nth($colors, 3)};
+  }
+}

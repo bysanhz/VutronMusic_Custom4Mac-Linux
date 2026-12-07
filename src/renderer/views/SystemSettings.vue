@@ -542,7 +542,22 @@
                   <div class="title">{{ $t('settings.general.musicQuality.text') }}</div>
                 </div>
                 <div class="right">
-                  <CustomSelect v-model="musicQuality" :options="musicQualityOptions" />
+                  <CustomSelect
+                    v-model="musicQuality"
+                    :options="musicQualityOptions"
+                    class="quality-setting-select"
+                  >
+                    <template #selected="{ option }">
+                      <strong class="audio-quality-accent" :data-quality="option?.value">{{
+                        option?.label ?? t('common.selectPlaceholder')
+                      }}</strong>
+                    </template>
+                    <template #option="{ option }">
+                      <strong class="audio-quality-accent" :data-quality="option.value">{{
+                        option.label
+                      }}</strong>
+                    </template>
+                  </CustomSelect>
                 </div>
               </div>
               <div class="item">
@@ -1290,6 +1305,7 @@ import { VueDraggable } from 'vue-draggable-plus'
 import { useRouter, useRoute } from 'vue-router'
 import PlaybackDiagnostics from '../components/PlaybackDiagnostics.vue'
 import { BUILD_INFO } from '../../shared/buildInfo'
+import { AUDIO_LEVELS, type AudioLevel } from '../../shared/playbackInfo'
 import { serviceType, serviceName, Appearance, ProxyType } from '@/types/music.d'
 import {
   observeV327SettingsRoot,
@@ -1589,26 +1605,21 @@ const commitCustomCacheLimit = () => {
   autoCacheTrack.value.sizeLimit = limitMb
 }
 
-const musicQualityOptions = computed(() => [
-  {
-    label: `${t('settings.general.musicQuality.low')} - ${t('settings.general.musicQuality.standard')}`,
-    value: 'standard'
-  },
-  {
-    label: `${t('settings.general.musicQuality.medium')} - ${t('settings.general.musicQuality.higher')}`,
-    value: 'higher'
-  },
-  {
-    label: `${t('settings.general.musicQuality.high')} - ${t('settings.general.musicQuality.exhigh')}`,
-    value: 'exhigh'
-  },
-  { label: t('settings.general.musicQuality.lossless'), value: 'lossless' },
-  { label: 'Hi-Res', value: 'hires' },
-  { label: t('settings.general.musicQuality.jyeffect'), value: 'jyeffect' },
-  { label: t('settings.general.musicQuality.sky'), value: 'sky' },
-  { label: t('settings.general.musicQuality.vivid'), value: 'vivid' },
-  { label: t('settings.general.musicQuality.jymaster'), value: 'jymaster' }
-])
+const qualityLabelPrefixes: Partial<Record<AudioLevel, string>> = {
+  standard: 'low',
+  higher: 'medium',
+  exhigh: 'high'
+}
+const musicQualityOptions = computed(() =>
+  AUDIO_LEVELS.map((value) => {
+    const prefix = qualityLabelPrefixes[value]
+    const label = value === 'hires' ? 'Hi-Res' : t(`settings.general.musicQuality.${value}`)
+    return {
+      label: prefix ? `${t(`settings.general.musicQuality.${prefix}`)} - ${label}` : label,
+      value
+    }
+  })
+)
 
 const embedCoverArtOption = computed(() => [
   { label: t('localMusic.embedCoverArt.none'), value: 0 },
@@ -2111,6 +2122,18 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="scss">
+.quality-setting-select .audio-quality-accent[data-quality]::before {
+  content: '';
+  display: inline-block;
+  width: 0.55em;
+  height: 0.55em;
+  margin-inline-end: 0.4em;
+  border-radius: 50%;
+  background: var(--quality-swatch);
+}
+.quality-setting-select :deep(.custom-select-item:is(:hover, .highlighted, .active)) {
+  background: color-mix(in srgb, var(--color-text) 10%, var(--color-secondary-bg));
+}
 .system-settings {
   width: 100%;
 }

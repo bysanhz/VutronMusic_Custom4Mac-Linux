@@ -406,11 +406,6 @@
   .playback-details {
     --color-primary: var(--rainbow-playback);
   }
-  .playback-details > summary {
-    color: var(--rainbow-playback);
-    background: color-mix(in srgb, var(--rainbow-playback) 8%, transparent);
-    border-color: color-mix(in srgb, var(--rainbow-playback) 28%, transparent);
-  }
   .playback-popover {
     border-color: color-mix(in srgb, var(--rainbow-playback) 25%, var(--color-border));
   }

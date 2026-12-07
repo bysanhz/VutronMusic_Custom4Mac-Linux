@@ -5,8 +5,8 @@ export const AUDIO_LEVELS = [
   'lossless',
   'hires',
   'jyeffect',
-  'sky',
   'vivid',
+  'sky',
   'jymaster'
 ] as const
 export type AudioLevel = (typeof AUDIO_LEVELS)[number]
