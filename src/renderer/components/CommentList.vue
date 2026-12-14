@@ -118,7 +118,7 @@ import { debounce } from 'lodash'
 
 const props = defineProps({
   id: {
-    type: Number,
+    type: [Number, String],
     required: true
   },
   type: {
@@ -229,7 +229,7 @@ const loadComment = async (): Promise<void> => {
   }
 
   const params: {
-    id: number
+    id: number | string
     type: number
     sortType: number
     pageNo: number

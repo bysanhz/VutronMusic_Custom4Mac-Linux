@@ -184,15 +184,7 @@
         </div>
 
         <div v-if="currentTab === 'mvs'">
-          <Mvrow
-            :mvs="libraryData.mvs"
-            :is-end="true"
-            :column-number="4"
-            :item-size="220"
-            :gap="20"
-            :padding-bottom="96"
-            :enable-virtual-scroll="false"
-          />
+          <LibraryVideos />
         </div>
 
         <div v-if="currentTab === 'artist'">
@@ -222,7 +214,6 @@
             :padding-bottom="96"
           />
         </div>
-
       </div>
     </div>
 
@@ -262,10 +253,10 @@ import { getTrackDetail } from '../api/track'
 import SvgIcon from '../components/SvgIcon.vue'
 import TrackList from '../components/VirtualTrackList.vue'
 import CoverRow from '../components/VirtualCoverRow.vue'
-import Mvrow from '../components/MvRow.vue'
+import LibraryVideos from '../components/LibraryVideos.vue'
 import SearchBox from '../components/SearchBox.vue'
 import ContextMenu from '../components/ContextMenu.vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore } from '../store/player'
 import { lyricLine } from '@/types/music'
 import { useI18n } from 'vue-i18n'
@@ -278,12 +269,19 @@ const { newPlaylistModal } = storeToRefs(useNormalStateStore())
 
 const show = ref(false)
 const router = useRouter()
+const route = useRoute()
 const playerStore = usePlayerStore()
 const { replacePlaylist } = playerStore
 
 const lyric = ref<{ content: string }[]>([])
 const randomtrack = ref<{ [key: string]: any }>()
-const currentTab = ref('playlist')
+const currentTab = computed(() => {
+  const tab = route.query.tab
+  return typeof tab === 'string' &&
+    ['playlist', 'album', 'artist', 'mvs', 'cloudDisk'].includes(tab)
+    ? tab
+    : 'playlist'
+})
 const cloudSearchBoxRef = ref<InstanceType<typeof SearchBox>>()
 const playlistTabMenu = ref<InstanceType<typeof ContextMenu>>()
 
@@ -489,11 +487,10 @@ const openAddPlaylistModal = () => {
   }
 }
 
-const updateCurrentTab = (tab: string) => {
-  currentTab.value = tab
-  nextTick(() => {
-    updatePadding(0)
-  })
+const updateCurrentTab = async (tab: string) => {
+  await router.replace({ query: { ...route.query, tab } })
+  await nextTick()
+  updatePadding(0)
 }
 
 const openPlaylistTabMenu = (e: MouseEvent) => {

@@ -17,6 +17,7 @@ import { getPlaylistDetail } from '../api/playlist'
 import { recentSongs } from '../api/discovery'
 import { NETEASE_LIKE_CHANGED, type NeteaseLikeChanged } from '../utils/heartModeAccount'
 import { capturePlaybackLikeStart } from '../utils/playbackFeedback'
+import { videoIdentity } from '../utils/videoCollection'
 export { NETEASE_LIKE_CHANGED, type NeteaseLikeChanged } from '../utils/heartModeAccount'
 
 interface User {
@@ -239,12 +240,29 @@ export const useDataStore = defineStore(
       })
     }
 
+    let likedVideoRevision = 0
+    const updateLikedVideo = (item: Record<string, any>, subscribed: boolean) => {
+      const key = videoIdentity(item).key
+      likedVideoRevision++
+      const remaining = liked.value.mvs.filter((video) => videoIdentity(video).key !== key)
+      liked.value.mvs = subscribed ? [item, ...remaining] : remaining
+    }
+
     const fetchLikedMVs = () => {
-      if (!isAccountLoggedIn()) return
+      if (!isAccountLoggedIn()) return Promise.resolve(false)
+      const accountId = user.value.userId
+      const revision = likedVideoRevision
       return likedMVs({ limit: 1000 }).then((result) => {
-        if (result.data) {
+        if (
+          result?.code === 200 &&
+          Array.isArray(result.data) &&
+          user.value.userId === accountId &&
+          revision === likedVideoRevision
+        ) {
           liked.value.mvs = result.data
+          return true
         }
+        return false
       })
     }
 
@@ -440,6 +458,7 @@ export const useDataStore = defineStore(
       lastRefreshCookieDate,
       loginMode,
       liked,
+      updateLikedVideo,
       libraryPlaylistFilter,
       syncLikedSongs,
       fetchLikedPlaylist,

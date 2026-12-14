@@ -13,14 +13,32 @@
     :enable-virtual-scroll="enableVirtualScroll"
   >
     <template #default="{ item }">
-      <div class="mv">
+      <div class="mv" :class="{ selected: selectedKeys.includes(videoIdentity(item).key) }">
         <div
           class="cover"
+          role="button"
+          tabindex="0"
+          :aria-label="getTitle(item)"
           @mousemove="hoverVideoID = getID(item)"
           @mouseleave="hoverVideoID = 0"
-          @click="goToMv(getID(item))"
+          @click="activate(item)"
+          @keydown.enter.prevent="activate(item)"
+          @keydown.space.prevent="activate(item)"
         >
           <img :src="getUrl(item)" loading="lazy" decoding="async" fetchpriority="low" />
+          <span v-if="showType" class="video-kind">{{
+            videoIdentity(item).kind === 'mv' ? 'MV' : t('library.videos.video')
+          }}</span>
+          <input
+            v-if="selectable"
+            class="video-selection"
+            type="checkbox"
+            :checked="selectedKeys.includes(videoIdentity(item).key)"
+            :aria-label="t('library.videos.selectVideo', { name: getTitle(item) })"
+            @click.stop
+            @keydown.stop
+            @change="emit('toggle-select', item)"
+          />
           <transition name="fade">
             <div
               v-show="hoverVideoID === getID(item)"
@@ -31,9 +49,23 @@
         </div>
         <div class="info">
           <div class="title" :title="getTitle(item)">
-            <router-link :to="`/mv/${getID(item)}`">{{ getTitle(item) }}</router-link>
+            <router-link :to="videoRoute(item)" @click="handleTitleClick($event, item)">{{
+              getTitle(item)
+            }}</router-link>
           </div>
-          <div v-same-html="getSubTitle(item)" class="artist"></div>
+          <div class="artist">
+            <router-link
+              v-if="subtitle === 'artist' && item.artistId"
+              :to="`/artist/${item.artistId}`"
+              >{{ getSubTitle(item) }}</router-link
+            >
+            <router-link
+              v-else-if="subtitle === 'artist' && item.creator?.[0]?.userId"
+              :to="`/user/${item.creator[0].userId}`"
+              >{{ getSubTitle(item) }}</router-link
+            >
+            <span v-else>{{ getSubTitle(item) }}</span>
+          </div>
         </div>
       </div>
     </template>
@@ -44,12 +76,20 @@
 import { PropType, ref, toRefs } from 'vue'
 import VirtualList from './VirtualScrollNoHeight.vue'
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
+import { videoIdentity, videoRoute, videoCreators } from '../utils/videoCollection'
+
+const emit = defineEmits<{ 'toggle-select': [item: Record<string, any>] }>()
+const { t } = useI18n()
 
 const props = defineProps({
   mvs: {
     type: Array as () => any[],
     required: true
   },
+  selectable: { type: Boolean, default: false },
+  selectedKeys: { type: Array as PropType<string[]>, default: () => [] },
+  showType: { type: Boolean, default: false },
   isEnd: {
     type: Boolean,
     default: false
@@ -101,8 +141,15 @@ const getID = (item: { [key: string]: any }) => {
   }
 }
 
-const goToMv = (id: number) => {
-  router.push(`/mv/${id}`)
+const activate = (item: Record<string, any>) => {
+  if (props.selectable) emit('toggle-select', item)
+  else router.push(videoRoute(item))
+}
+
+const handleTitleClick = (event: MouseEvent, item: Record<string, any>) => {
+  if (!props.selectable) return
+  event.preventDefault()
+  emit('toggle-select', item)
 }
 
 const getTitle = (item: { [key: string]: any }) => {
@@ -115,16 +162,7 @@ const getTitle = (item: { [key: string]: any }) => {
 
 const getSubTitle = (item: { [key: string]: any }) => {
   if (props.subtitle === 'artist') {
-    let artistName = ''
-    let artistID = 0
-    if (item.artistName !== undefined) {
-      artistName = item.artistName
-      artistID = item.artistId
-    } else if (item.creator !== undefined) {
-      artistName = item.creator[0].userName
-      artistID = item.creator[0].userId
-    }
-    return `<a href="/#/artist/${artistID}">${artistName}</a>`
+    return videoCreators(item)
   } else if (props.subtitle === 'publishTime') {
     return item.publishTime
   }
@@ -160,6 +198,30 @@ const getUrl = (item: { [key: string]: any }) => {
   &:hover {
     cursor: pointer;
   }
+}
+.video-kind {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgb(0 0 0 / 55%);
+  color: white;
+  font-size: 11px;
+  pointer-events: none;
+}
+.video-selection {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--color-primary);
+}
+.selected .cover {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 3px;
+  border-radius: 0.75em;
 }
 img {
   border-radius: 0.75em;

@@ -4,49 +4,85 @@
       <div class="current-video">
         <div class="video">
           <video ref="videoPlayer" class="plyr"></video>
+          <div v-if="loading || loadError" class="video-status" role="status">
+            <p>{{ loading ? t('library.videos.loading') : loadError }}</p>
+            <button v-if="!loading" type="button" @click="loadData">{{
+              t('library.videos.retry')
+            }}</button>
+          </div>
         </div>
         <div class="video-info">
           <div class="title">
-            <router-link :to="`/artist/${mv.data.artistId}`">{{ mv.data.artistName }}</router-link>
+            <router-link v-if="mv.data.artistId" :to="`/artist/${mv.data.artistId}`">{{
+              mv.data.artistName
+            }}</router-link>
+            <router-link v-else-if="mv.data.creatorId" :to="`/user/${mv.data.creatorId}`">{{
+              mv.data.artistName
+            }}</router-link>
+            <span v-else>{{ mv.data.artistName }}</span>
             -
             {{ mv.data.name }}
           </div>
           <div class="desc">{{ mv.data.desc }}</div>
           <div class="info">
-            <div>
-              <span>{{ t('mv.publishTime', { time: mv.data.publishTime }) }}</span>
-              <span style="margin-left: 20px">{{
-                t('mv.playCount', { count: formatPlayCount(mv.data.playCount) })
-              }}</span>
-            </div>
-            <div class="btns">
-              <button @click="handleLikeMv(mv)"
-                ><svg-icon :icon-class="mv.data.liked ? 'liked' : 'like'" />{{
-                  mv.data.likedCount
-                }}</button
-              >
-              <button @click="handleSubMv(mv)"
-                ><svg-icon :icon-class="mv.data.subed ? 'collected' : 'collect'" />{{
-                  mv.data.subCount
-                }}</button
-              >
-            </div>
+            <span>{{ t('mv.publishTime', { time: mv.data.publishTime }) }}</span>
+            <span>{{ t('mv.playCount', { count: formatPlayCount(mv.data.playCount) }) }}</span>
+          </div>
+          <div class="video-actions">
+            <button
+              type="button"
+              class="video-action rainbow-web-tab rainbow-web-tab-1"
+              :class="{ active: mv.data.liked }"
+              :aria-pressed="!!mv.data.liked"
+              :aria-label="t(mv.data.liked ? 'mv.unlike' : 'mv.like')"
+              :title="t(mv.data.liked ? 'mv.unlike' : 'mv.like')"
+              :aria-busy="actionPending === 'like'"
+              :disabled="!!actionPending || loading || !!loadError"
+              @click="handleLikeMv"
+            >
+              <SvgIcon :icon-class="mv.data.liked ? 'liked' : 'like'" />
+              <span>{{ t(mv.data.liked ? 'mv.liked' : 'mv.like') }}</span>
+              <span class="action-count">{{ mv.data.likedCount || 0 }}</span>
+            </button>
+            <button
+              type="button"
+              class="video-action rainbow-web-tab rainbow-web-tab-3"
+              :class="{ active: mv.data.subed }"
+              :aria-pressed="!!mv.data.subed"
+              :aria-label="t(mv.data.subed ? 'mv.uncollect' : 'mv.collect')"
+              :title="t(mv.data.subed ? 'mv.uncollect' : 'mv.collect')"
+              :aria-busy="actionPending === 'sub'"
+              :disabled="!!actionPending || loading || !!loadError"
+              @click="handleSubMv"
+            >
+              <SvgIcon :icon-class="mv.data.subed ? 'collected' : 'collect'" />
+              <span>{{ t(mv.data.subed ? 'mv.collected' : 'mv.collect') }}</span>
+              <span class="action-count">{{ mv.data.subCount || 0 }}</span>
+            </button>
           </div>
         </div>
       </div>
     </div>
     <div class="right">
-      <Comment v-if="mv.data.id" :id="mv.data.id" type="mv" />
+      <Comment
+        v-if="mv.data.id && !loading && !loadError"
+        :id="mv.data.id"
+        :key="`${kind}:${mv.data.id}`"
+        :type="kind"
+      />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, inject, onBeforeUnmount, computed } from 'vue'
+import { ref, onMounted, inject, onBeforeUnmount, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { mvDetail, mvDetailInfo, likeAMV, subAMV, mvUrl, simiMv } from '../api/mv'
+import { likeAMV, subAMV, subAVideo } from '../api/mv'
+import { loadVideoPlayback } from '../services/videoPlayback'
+import { videoIdentity } from '../utils/videoCollection'
 import { tricklingProgress } from '../utils/tricklingProgress'
 import { usePlayerStore } from '../store/player'
+import { useDataStore } from '../store/data'
 import { storeToRefs } from 'pinia'
 import { formatPlayCount } from '../utils'
 import SvgIcon from '../components/SvgIcon.vue'
@@ -57,142 +93,143 @@ import { isAccountLoggedIn } from '../utils/auth'
 import { useI18n } from 'vue-i18n'
 import { useNormalStateStore } from '../store/state'
 
-const mv = ref<{ [key: string]: any }>({
-  url: '',
-  data: {
-    name: '',
-    artistId: 0,
-    artistName: '',
-    cover: '',
-    playCount: 0,
-    publishTime: 0
-  }
-})
-const simiMvs = ref<any[]>([])
-const videoPlayer = ref()
-const player = ref()
-
+const mv = ref<{ data: Record<string, any> }>({ data: {} })
+const videoPlayer = ref<HTMLVideoElement>()
+let player: Plyr | undefined
+let loadVersion = 0
+const loading = ref(false)
+const loadError = ref('')
+const actionPending = ref('')
+const route = useRoute()
+const kind = computed(() => videoIdentity({ id: route.params.id, type: route.query.type }).kind)
 const hasCustomTitleBar = inject('hasCustomTitleBar', ref(true))
-
-const mainStyle = computed(() => {
-  return {
-    height: `calc(100vh - ${hasCustomTitleBar.value ? 84 : 64}px)`
-  }
-})
-
+const mainStyle = computed(() => ({
+  height: `calc(100vh - ${hasCustomTitleBar.value ? 84 : 64}px)`
+}))
 const playerStore = usePlayerStore()
 const { playing, volume } = storeToRefs(playerStore)
-const { playOrPause } = playerStore
-
-const route = useRoute()
-const loadData = (id: string) => {
-  tricklingProgress.start()
-  mvDetail(Number(id)).then((res) => {
-    mv.value = res
-    const requests = res.data.brs.map((item: any) => mvUrl({ id: Number(id), r: item.br }))
-    Promise.all(requests).then((results) => {
-      const sources = results.map((result: any) => {
-        return {
-          src: result.data.url.replace(/^http:/, 'https:'),
-          type: 'video/mp4',
-          size: result.data.r
-        }
-      })
-      player.value.source = {
-        type: 'video',
-        title: mv.value.data.name,
-        sources,
-        poster: mv.value.data.cover?.replace(/^http:/, 'https:')
-      }
-      tricklingProgress.done()
-    })
-    mvDetailInfo(Number(id)).then((res) => {
-      mv.value.data.likedCount = res.likedCount
-      mv.value.data.liked = res.liked
-    })
-  })
-  simiMv(Number(id)).then((res) => {
-    simiMvs.value = res.mvs
-  })
-}
-
-const stateStore = useNormalStateStore()
-const { showToast } = stateStore
+const dataStore = useDataStore()
+const { liked, user } = storeToRefs(dataStore)
+const { showToast } = useNormalStateStore()
 const { t } = useI18n()
+const updatePadding = inject('updatePadding', (_value: number) => {})
 
-const handleLikeMv = (mv: any) => {
-  if (!isAccountLoggedIn()) {
-    showToast(t('toast.needToLogin'))
-    return
+const loadData = async () => {
+  const version = ++loadVersion
+  const id = String(route.params.id || '')
+  const type = kind.value
+  loading.value = true
+  loadError.value = ''
+  mv.value = { data: {} }
+  player?.pause()
+  const media = player?.elements.container?.querySelector('video')
+  if (media) {
+    media.removeAttribute('src')
+    media.querySelectorAll('source').forEach((source) => source.remove())
+    media.load()
   }
-  const params = {
-    id: mv.data.id,
-    type: 1,
-    t: mv.data.liked ? 0 : 1
-  }
-  likeAMV(params)
-    .then((res) => {
-      if (res.code === 200) {
-        mv.data.liked = !mv.data.liked
-        mv.data.likedCount += mv.data.liked ? 1 : -1
-      } else {
-        showToast(res.msg)
-      }
-    })
-    .catch((err) => {
-      showToast(err)
-    })
-}
-
-const handleSubMv = (mv: any) => {
-  if (!isAccountLoggedIn()) {
-    showToast(t('toast.needToLogin'))
-    return
-  }
-  const params = {
-    mvid: mv.data.id,
-    t: mv.data.subed ? 0 : 1
-  }
-  subAMV(params)
-    .then((res) => {
-      if (res.code === 200) {
-        mv.data.subed = !mv.data.subed
-        mv.data.subCount += mv.data.subed ? 1 : -1
-      } else {
-        showToast(res.msg)
-      }
-    })
-    .catch((err) => {
-      showToast(err)
-    })
-}
-
-const updatePadding = inject('updatePadding') as (val: number) => void
-
-onMounted(() => {
-  updatePadding(0)
-  const videoOptions = {
-    settings: ['quality', 'speed'],
-    autoplay: false,
-    quality: {
-      default: 1080,
-      options: [1080, 720, 480, 240]
-    },
-    speed: {
-      selected: 1,
-      options: [0.5, 0.75, 1, 1.25, 1.5, 2]
+  tricklingProgress.start()
+  try {
+    const result = await loadVideoPlayback(id, type)
+    if (version !== loadVersion || !player) return
+    const subscribed = liked.value.mvs.some((item) => videoIdentity(item).key === `${type}:${id}`)
+    mv.value = { data: { ...result.data, subed: subscribed || result.data.subed } }
+    player.source = {
+      type: 'video',
+      title: result.data.name,
+      sources: result.sources,
+      poster: result.data.cover.replace(/^http:/, 'https:')
+    }
+  } catch {
+    if (version === loadVersion) loadError.value = t('library.videos.unavailable')
+  } finally {
+    if (version === loadVersion) {
+      loading.value = false
+      tricklingProgress.done()
     }
   }
-  if (route.query.autoplay === 'true') videoOptions.autoplay = true
-  player.value = new Plyr(videoPlayer.value, videoOptions)
-  player.value.volume = volume.value
-  player.value.on('playing', () => {
-    if (playing.value) playOrPause()
-  })
-  loadData(route.params.id as string)
-})
+}
 
+const updateAction = async (action: 'like' | 'sub') => {
+  if (!isAccountLoggedIn()) {
+    showToast(t('toast.needToLogin'))
+    return
+  }
+  if (actionPending.value || loading.value || loadError.value) return
+  const version = loadVersion
+  const accountId = user.value.userId
+  const data = mv.value.data
+  const type = kind.value
+  const enabled = !(action === 'like' ? data.liked : data.subed)
+  actionPending.value = action
+  try {
+    const result =
+      action === 'like'
+        ? await likeAMV({ id: data.id, type: type === 'mv' ? 1 : 5, t: enabled ? 1 : 0 })
+        : type === 'mv'
+          ? await subAMV({ mvid: Number(data.id), t: enabled ? 1 : 0 })
+          : await subAVideo(data.id, enabled ? 1 : 0)
+    if (user.value.userId !== accountId) return
+    if (result?.code !== 200) {
+      showToast(t('library.videos.actionFailed'))
+      return
+    }
+    if (action === 'sub')
+      dataStore.updateLikedVideo(
+        {
+          id: data.id,
+          type,
+          name: data.name,
+          artistName: data.artistName,
+          artistId: data.artistId,
+          creator: data.creatorId ? [{ userId: data.creatorId, userName: data.artistName }] : [],
+          cover: data.cover
+        },
+        enabled
+      )
+    if (version !== loadVersion) return
+    if (action === 'like') {
+      data.liked = enabled
+      data.likedCount = Math.max(0, data.likedCount + (enabled ? 1 : -1))
+    } else {
+      data.subed = enabled
+      data.subCount = Math.max(0, data.subCount + (enabled ? 1 : -1))
+    }
+  } finally {
+    actionPending.value = ''
+  }
+}
+const handleLikeMv = () => updateAction('like')
+const handleSubMv = () => updateAction('sub')
+
+watch(
+  () => [route.params.id, route.query.type],
+  () => {
+    if (player) void loadData()
+  }
+)
+onMounted(() => {
+  updatePadding(0)
+  player = new Plyr(videoPlayer.value!, {
+    settings: ['quality', 'speed'],
+    autoplay: route.query.autoplay === 'true',
+    quality: { default: 1080, options: [1080, 720, 480, 240] },
+    speed: { selected: 1, options: [0.5, 0.75, 1, 1.25, 1.5, 2] }
+  })
+  player.volume = volume.value
+  player.on('playing', () => {
+    if (playing.value) playerStore.playOrPause()
+  })
+  player.on('error', () => {
+    if (!loading.value) loadError.value = t('library.videos.unavailable')
+  })
+  void loadData()
+})
 onBeforeUnmount(() => {
+  loadVersion++
+  player?.destroy()
+  player = undefined
+  tricklingProgress.done()
   updatePadding(96)
 })
 </script>
@@ -215,6 +252,7 @@ onBeforeUnmount(() => {
 }
 
 .video {
+  position: relative;
   --plyr-color-main: var(--color-primary);
   --plyr-control-radius: 8px;
   aspect-ratio: 16 / 9;
@@ -243,28 +281,13 @@ onBeforeUnmount(() => {
   }
 
   .info {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 20px;
     font-size: 13px;
+    line-height: 1.5;
     opacity: 0.68;
     margin-top: 12px;
-    display: flex;
-    text-align: center;
-    justify-content: center;
-    justify-content: space-between;
-
-    .btns {
-      display: flex;
-
-      button {
-        display: flex;
-        margin-left: 10px;
-        align-items: center;
-        color: var(--color-text);
-
-        svg {
-          margin-right: 2px;
-        }
-      }
-    }
   }
 }
 
@@ -285,5 +308,79 @@ onBeforeUnmount(() => {
 .right {
   width: 44%;
   padding: 0 0 10px 4vw;
+}
+
+.video-status {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  text-align: center;
+  background: var(--color-secondary-bg);
+  color: var(--color-text);
+}
+.video-status button {
+  margin-top: 14px;
+  padding: 8px 18px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+  color: var(--color-primary);
+  cursor: pointer;
+}
+.video-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.video-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 18px;
+}
+.video-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  min-width: 132px;
+  padding: 9px 14px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  background: var(--color-secondary-bg);
+  box-shadow: inset 0 -2px var(--color-border);
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.video-action .svg-icon {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+}
+.video-action:hover:not(:disabled),
+.video-action.active {
+  color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 12%, var(--color-secondary-bg));
+}
+.video-action.active {
+  box-shadow: inset 0 -3px var(--color-primary);
+}
+.video-action:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 3px;
+}
+.action-count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
 }
 </style>

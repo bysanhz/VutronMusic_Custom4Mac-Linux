@@ -83,10 +83,46 @@ export function subAMV(params: { mvid: number; t?: number; timestamp?: number })
   })
 }
 
-export function likeAMV(params: { id: number; t: number; type: number }) {
+export function likeAMV(params: { id: number | string; t: number; type: number }) {
   return request({
     url: '/resource/like',
     method: 'get',
     params
+  })
+}
+
+export function videoDetail(id: string) {
+  return request({ url: '/video/detail', method: 'get', params: { id, timestamp: Date.now() } })
+}
+
+export function videoUrl(id: string, res = 1080) {
+  return request({ url: '/video/url', method: 'get', params: { id, res, timestamp: Date.now() } })
+}
+
+export function videoDetailInfo(vid: string) {
+  return request({
+    url: '/video/detail/info',
+    method: 'get',
+    params: { vid, timestamp: Date.now() }
+  })
+}
+
+export function subAVideo(id: string, t: number) {
+  return request({ url: '/video/sub', method: 'post', params: { id, t, timestamp: Date.now() } })
+}
+
+export function recommendedVideos(offset = 0) {
+  return request({
+    url: '/video/timeline/recommend',
+    method: 'get',
+    params: { offset, timestamp: Date.now() }
+  })
+}
+
+export function latestMVs(offset = 0, limit = 12) {
+  return request({
+    url: '/mv/all',
+    method: 'get',
+    params: { offset, limit, order: '最新', timestamp: Date.now() }
   })
 }
