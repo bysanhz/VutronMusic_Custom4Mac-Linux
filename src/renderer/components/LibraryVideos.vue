@@ -1,5 +1,6 @@
 <template>
   <div
+    ref="libraryElement"
     class="library-videos"
     :class="{ 'library-videos--managing': managing && !discovering }"
     :style="{ '--video-player-inset': playerBarInset + 'px' }"
@@ -24,7 +25,7 @@
         >{{ t('library.videos.discover') }}</button
       >
     </div>
-    <VideoDiscovery v-if="discovering" />
+    <VideoDiscovery v-if="discovering" @page-settled="onDiscoverySettled" />
     <template v-else>
       <div class="video-toolbar">
         <input
@@ -119,13 +120,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { useDataStore } from '../store/data'
 import { subAMV, subAVideo } from '../api/mv'
-import { videoIdentity, videoSearchText } from '../utils/videoCollection'
+import { videoIdentity, videoSearchText, videoListScroll } from '../utils/videoCollection'
 import MvRow from './MvRow.vue'
 import SvgIcon from './SvgIcon.vue'
 import BaseModal from './BaseModal.vue'
@@ -141,7 +142,18 @@ const playerBarInset = inject(
 const discovering = computed(() => route.query.videoView === 'discover')
 const dataStore = useDataStore()
 const { liked, user } = storeToRefs(dataStore)
-const query = ref('')
+const libraryElement = ref<HTMLElement>()
+const main = inject('mainRef', ref<HTMLElement>())
+const historyPosition = router.options.history.state.position
+const savedPosition = videoListScroll.position
+let pendingPosition =
+  savedPosition?.path === route.fullPath &&
+  savedPosition.historyPosition === historyPosition &&
+  savedPosition.accountId === user.value.userId
+    ? savedPosition
+    : undefined
+const query = ref(pendingPosition?.query ?? '')
+if (pendingPosition) videoListScroll.position = undefined
 const managing = ref(false)
 const manageButton = ref<HTMLButtonElement>()
 const doneButton = ref<HTMLButtonElement>()
@@ -155,6 +167,74 @@ const filtered = computed(() => {
   const keyword = query.value.trim().toLocaleLowerCase()
   return items.value.filter((item) => videoSearchText(item).includes(keyword))
 })
+
+let resizeObserver: ResizeObserver | undefined
+let discoverySettled = false
+let observedScroller: HTMLElement | undefined
+const findCard = (key: string) =>
+  libraryElement.value?.querySelector<HTMLElement>(`[data-video-key="${CSS.escape(key)}"]`)
+
+const stopRestoring = () => {
+  pendingPosition = undefined
+  resizeObserver?.disconnect()
+  observedScroller?.removeEventListener('wheel', stopRestoring)
+  observedScroller?.removeEventListener('touchstart', stopRestoring)
+}
+
+const restorePosition = () => {
+  const scroller = main.value
+  const position = pendingPosition
+  if (!position || !scroller || !libraryElement.value?.offsetHeight) return
+  if (position.path !== route.fullPath || position.accountId !== user.value.userId) {
+    stopRestoring()
+    return
+  }
+  const card = findCard(position.cardKey)
+  if (!card && (discovering.value ? !discoverySettled : !filtered.value.length)) return
+
+  const top =
+    card && position.cardTop !== undefined
+      ? scroller.scrollTop +
+        card.getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top -
+        position.cardTop
+      : position.scrollTop
+  stopRestoring()
+  scroller.scrollTo({ top, behavior: 'instant' })
+}
+
+const onDiscoverySettled = () => {
+  discoverySettled = true
+  void nextTick(restorePosition)
+}
+
+onBeforeRouteLeave((to, from) => {
+  if (to.name !== 'mv' || !main.value) return
+  const cardKey = videoIdentity({ id: to.params.id, type: to.query.type }).key
+  const card = findCard(cardKey)
+  videoListScroll.position = {
+    path: from.fullPath,
+    historyPosition,
+    accountId: user.value.userId,
+    query: query.value,
+    scrollTop: main.value.scrollTop,
+    cardKey,
+    cardTop: card
+      ? card.getBoundingClientRect().top - main.value.getBoundingClientRect().top
+      : undefined
+  }
+})
+
+onMounted(() => {
+  if (!pendingPosition || !libraryElement.value || !main.value) return
+  resizeObserver = new ResizeObserver(restorePosition)
+  resizeObserver.observe(libraryElement.value)
+  observedScroller = main.value
+  observedScroller.addEventListener('wheel', stopRestoring, { passive: true })
+  observedScroller.addEventListener('touchstart', stopRestoring, { passive: true })
+  restorePosition()
+})
+onBeforeUnmount(stopRestoring)
 
 const changeSource = (discover: boolean) => {
   managing.value = false

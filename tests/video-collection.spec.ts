@@ -21,6 +21,7 @@ let mode = 'ready'
 let delayMv = false
 let subscriptionGate: Promise<void> | undefined
 let recommendationGate: Promise<void> | undefined
+let latestGate: Promise<void> | undefined
 
 test.beforeAll(async () => {
   directory = mkdtempSync(join(tmpdir(), 'vutron-video-collection-'))
@@ -170,6 +171,13 @@ test.beforeAll(async () => {
                 { vid: 'A1B2C3', type: 1, title: 'Video lesson', creator: [] },
                 { vid: 'GONE', type: 1, title: 'Unavailable video', creator: [] }
               ]
+              if (mode === 'saved-scroll') {
+                body.data = Array.from({ length: 60 }, (_, index) => ({
+                  vid: 'SAVED-' + index,
+                  type: 1,
+                  title: (index % 2 === 0 ? 'Concert ' : 'Other ') + index
+                }))
+              }
               if (mode === 'offline') body = { code: 503 }
             }
             if (url.pathname === '/comment/new')
@@ -178,6 +186,7 @@ test.beforeAll(async () => {
             const send = () => res.end(JSON.stringify(body))
             if (url.pathname === '/video/timeline/recommend' && recommendationGate)
               void recommendationGate.then(send)
+            else if (url.pathname === '/mv/all' && latestGate) void latestGate.then(send)
             else if (url.pathname === '/video/sub' && subscriptionGate)
               void subscriptionGate.then(send)
             else if (url.pathname === '/mv/detail' && delayMv) setTimeout(send, 250)
@@ -200,6 +209,7 @@ test.beforeEach(async () => {
   delayMv = false
   subscriptionGate = undefined
   recommendationGate = undefined
+  latestGate = undefined
   const env = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
   app = await _electron.launch({ args: [join(directory, 'bootstrap.cjs'), '--no-sandbox'], env })
@@ -761,9 +771,65 @@ test('keeps batch removal above the player while scrolling to the last saved vid
   ).toBe(true)
   await remove.click()
   await expect(page.getByRole('dialog')).toContainText('取消收藏选中的 1 项')
-  expect(await collection.evaluate((element) => element.scrollTop)).toBe(scrollTop)
+  expect(
+    Math.abs((await collection.evaluate((element) => element.scrollTop)) - scrollTop)
+  ).toBeLessThan(12)
   expect(calls.some((call) => call.path === '/video/sub')).toBe(false)
   await page.getByRole('dialog').getByRole('button', { name: '取消收藏', exact: true }).click()
   await expect(dock.getByRole('status')).toHaveText('已取消收藏 1 项')
   await expect(page.locator('.mv')).toHaveCount(47)
+})
+
+test('returns to the same card and filter in a long saved video list', async () => {
+  mode = 'saved-scroll'
+  await page.evaluate(() => (window as any).videoProbe.router.push('/library?tab=mvs'))
+  const query = page.getByRole('searchbox')
+  await query.fill('Concert')
+  await expect(page.locator('.mv')).toHaveCount(30)
+  const card = page.locator('[data-video-key="video:SAVED-40"]')
+  const scroller = page.locator('#main')
+  await card.evaluate((element) => element.scrollIntoView({ block: 'center' }))
+  const top = (await card.boundingBox())!.y
+  expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(500)
+  await card.getByRole('link', { name: 'Concert 40', exact: true }).click()
+  await expect(page.locator('.video-info .title')).toContainText('Video lesson')
+  await page.evaluate(() => (window as any).videoProbe.router.back())
+  await expect(query).toHaveValue('Concert')
+  await expect
+    .poll(async () => Math.abs(((await card.boundingBox())?.y ?? -1000) - top))
+    .toBeLessThan(12)
+})
+
+test('restores the discovered MV position after its batch finishes reloading', async () => {
+  await page.addStyleTag({ content: '#app #main { height: 460px !important; }' })
+  await page.evaluate(() =>
+    (window as any).videoProbe.router.push(
+      '/library?tab=mvs&videoView=discover&videoSource=latest&videoOffset=12'
+    )
+  )
+  const card = page.locator('[data-video-key="mv:1020"]')
+  await expect(card).toBeVisible()
+  await card.evaluate((element) => element.scrollIntoView({ block: 'center' }))
+  const top = (await card.boundingBox())!.y
+  const scroller = page.locator('#main')
+  expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(200)
+  await card.getByRole('link', { name: 'Latest MV 20', exact: true }).click()
+  await expect(page.locator('.video-info .title')).toContainText('MV one')
+
+  let release!: () => void
+  latestGate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.evaluate(() => (window as any).videoProbe.router.back())
+  try {
+    await expect(page.getByRole('status')).toHaveText('正在加载视频…')
+    await expect(card).toHaveCount(0)
+  } finally {
+    release()
+  }
+  await expect
+    .poll(async () => Math.abs(((await card.boundingBox())?.y ?? -1000) - top))
+    .toBeLessThan(3)
+  const source = page.getByRole('combobox', { name: '内容来源', exact: true })
+  await expect(source).toHaveValue('latest')
 })

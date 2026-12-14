@@ -76,6 +76,7 @@ import { discoveryVideoPage, type VideoDiscoverySource } from '../utils/videoCol
 import MvRow from './MvRow.vue'
 
 const { t } = useI18n()
+const emit = defineEmits<{ 'page-settled': [] }>()
 const route = useRoute()
 const router = useRouter()
 const { user } = storeToRefs(useDataStore())
@@ -145,7 +146,10 @@ const loadPage = async (pageOffset: number) => {
       )
     }
   } finally {
-    if (version === requestVersion) loading.value = false
+    if (version === requestVersion) {
+      loading.value = false
+      emit('page-settled')
+    }
   }
 }
 const nextPage = () => loadPage(nextOffset.value)

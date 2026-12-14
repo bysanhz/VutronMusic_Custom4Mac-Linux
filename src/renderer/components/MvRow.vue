@@ -13,7 +13,11 @@
     :enable-virtual-scroll="enableVirtualScroll"
   >
     <template #default="{ item }">
-      <div class="mv" :class="{ selected: selectedKeys.includes(videoIdentity(item).key) }">
+      <div
+        class="mv"
+        :class="{ selected: selectedKeys.includes(videoIdentity(item).key) }"
+        :data-video-key="videoIdentity(item).key"
+      >
         <div
           class="cover"
           role="button"

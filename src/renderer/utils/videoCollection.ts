@@ -83,3 +83,16 @@ export const discoveryVideoPage = (response: any, offset: number, source: VideoD
     offset
   )
 }
+
+// One return position for the video list, scoped to its route history entry and account.
+export const videoListScroll: {
+  position?: {
+    path: string
+    historyPosition: unknown
+    accountId: number | null
+    query: string
+    scrollTop: number
+    cardKey: string
+    cardTop?: number
+  }
+} = {}
