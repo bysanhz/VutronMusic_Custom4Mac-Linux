@@ -9,6 +9,7 @@ import zht from '../../../src/renderer/locales/zh-hant.json'
 import '../../../src/renderer/assets/css/global.scss'
 import '../../../src/renderer/assets/css/rainbow-theme.scss'
 import '../../../src/renderer/assets/css/monochrome-theme.scss'
+import '../../../src/renderer/assets/css/resize-performance.scss'
 
 const app = createApp({ render: () => h(SideNav, { networkIssue: null }) })
 const router = createRouter({

@@ -355,20 +355,11 @@ a {
     }
   }
 
-  > button[data-tip]::before {
-    border-width: clamp(5px, 0.8vw, 8px) !important;
-    transform: translate(var(--responsive-side-button-width), -50%) !important;
-  }
-
   > button[data-tip]::after {
     height: var(--responsive-side-tip-height) !important;
     line-height: var(--responsive-side-tip-height) !important;
     padding: 0 clamp(10px, 1.6vw, 16px) !important;
     font-size: clamp(12px, min(1.55vw, 2.1vh), 16px) !important;
-    transform: translate(
-      calc(var(--responsive-side-button-width) + clamp(11px, 1.6vw, 16px)),
-      -50%
-    ) !important;
   }
 }
 

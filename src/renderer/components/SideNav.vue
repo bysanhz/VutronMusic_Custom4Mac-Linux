@@ -521,23 +521,25 @@ const isCurrentRoute = (path: string): boolean => {
       transition: 0.2s;
     }
   }
-  > button[data-tip]::before {
-    content: '';
+  > button[data-tip]::before,
+  > button[data-tip]::after {
+    display: none;
     position: absolute;
     top: 50%;
-    left: calc(100% + 0px);
+    left: calc(100% + 8px);
+    pointer-events: none;
+  }
+  > button[data-tip]::before {
+    content: '';
     border: 5px solid transparent;
     border-right-color: var(--color-secondary-bg);
-    transform: translateY(-50%);
+    transform: translate(-100%, -50%);
     z-index: 1;
   }
   > button[data-tip]::after {
     content: attr(data-tip);
     background-color: var(--color-secondary-bg);
     color: var(--color-text);
-    position: absolute;
-    top: 50%;
-    left: calc(100% + 8px);
     width: auto;
     height: 32px;
     padding: 0 12px;
@@ -548,10 +550,6 @@ const isCurrentRoute = (path: string): boolean => {
     font-weight: 650;
     box-shadow: 0 8px 20px rgb(0 0 0 / 12%);
     transform: translateY(-50%);
-  }
-  > button[data-tip]::after,
-  > button[data-tip]::before {
-    display: none;
   }
   > button[data-tip]:hover::after,
   > button[data-tip]:hover::before {

@@ -218,14 +218,37 @@ test('zoomed popover controls do not create hover overflow or move during live u
   await closeButton.click()
   await expect(panel).toHaveCount(0)
   await expect(trigger).toBeFocused()
-  // Navigation tooltips still work outside the panel.
-  await page.locator('.side-nav > button[data-tip]').first().hover()
-  expect(
-    await page
-      .locator('.side-nav > button[data-tip]')
-      .first()
-      .evaluate((element) => getComputedStyle(element, '::after').display)
-  ).toBe('block')
+  expect(errors).toEqual([])
+})
+
+test('navigation tooltips stay next to the hovered button at different zoom levels', async () => {
+  const home = page.locator('.rainbow-nav-home')
+  for (const [theme, zoom] of [
+    ['blue', 1],
+    ['rainbow', 1.5]
+  ] as const) {
+    await page.evaluate(
+      (value) => document.documentElement.setAttribute('data-accent-theme', value),
+      theme
+    )
+    await app.evaluate(({ BrowserWindow }, factor) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      win.setSize(1302, 920)
+      win.webContents.setZoomFactor(factor)
+    }, zoom)
+    await home.hover()
+    const tip = await home.evaluate((button) => {
+      const style = getComputedStyle(button, '::after')
+      const shift = new DOMMatrixReadOnly(style.transform)
+      return {
+        display: style.display,
+        gap: parseFloat(style.left) + shift.m41 - button.clientWidth
+      }
+    })
+    expect(tip.display).toBe('block')
+    expect(tip.gap).toBeGreaterThan(0)
+    expect(tip.gap).toBeLessThanOrEqual(10)
+  }
   expect(errors).toEqual([])
 })
 

@@ -162,13 +162,4 @@ html.vutron-window-resizing #app .daily-recommend-card .play-button .svg-icon {
   overflow: hidden;
 }
 
-/*
- * SideNav 自己已经以 left:100% 定位提示箭头/文字。
- * global.scss 的响应式覆盖又额外 translate 了一个按钮宽度，导致提示整体被推远。
- * 这里只保留垂直居中，不再重复水平位移。
- */
-#app .side-nav button::before,
-#app .side-nav button::after {
-  transform: translateY(-50%) !important;
-}
 /* =========== newADD end ======== */
