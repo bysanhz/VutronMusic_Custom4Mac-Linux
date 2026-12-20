@@ -183,5 +183,54 @@
         "加入喜欢"
       ]
     }
-  ]
+  ],
+  "beta6": {
+    "capturedOn": "2026-12-20",
+    "timezone": "Asia/Shanghai",
+    "version": "4.0.0-beta.6",
+    "baseCommit": "c44669b4a9c6d0abc4df1b01e5c1f1db58d71647",
+    "modified": true,
+    "platform": "darwin arm64",
+    "electron": "37.10.3",
+    "locale": "zh",
+    "capture": "Playwright element screenshots in isolated Electron windows with fixture responses, encoded as lossless WebP",
+    "images": [
+      {
+        "file": "quality-zh.webp",
+        "width": 682,
+        "height": 828,
+        "bytes": 37196,
+        "sha256": "a56840388fe12219eca3743cec0d37f9958dff7869eabc771d2dbca0a6080645",
+        "test": "tests/player-playback-integration.spec.ts",
+        "source": "quality-zh.png"
+      },
+      {
+        "file": "cache-zh.webp",
+        "width": 1390,
+        "height": 574,
+        "bytes": 17874,
+        "sha256": "077fa19b5e0be8eca2da138a54e512fefd753569a1274012fa75116aa1efe07f",
+        "test": "tests/player-playback-integration.spec.ts",
+        "source": "cache-zh.png"
+      },
+      {
+        "file": "videos-zh.webp",
+        "width": 2000,
+        "height": 608,
+        "bytes": 621934,
+        "sha256": "44d1ed6d6e6e4866d2c84599d659858aa64301553a12cc2eacc20c585cbf173f",
+        "test": "tests/video-collection.spec.ts",
+        "source": "videos-zh.png"
+      },
+      {
+        "file": "sync-zh.webp",
+        "width": 584,
+        "height": 398,
+        "bytes": 17674,
+        "sha256": "c35970a14206c2241c45f1367de66e7df73a89d351d43544bd685191aa85710b",
+        "test": "tests/netease-report-refresh-integration.spec.ts",
+        "source": "upload-status-dark-narrow.png"
+      }
+    ]
+  }
 }
