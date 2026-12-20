@@ -1,8 +1,9 @@
 import { expect, test, _electron, type ElectronApplication, type Page } from '@playwright/test'
-import { mkdtempSync, writeFileSync, rmSync, appendFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, appendFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createServer, type ViteDevServer } from 'vite'
+import { compileStyle, parse } from 'vue/compiler-sfc'
 import Vue from '@vitejs/plugin-vue'
 import { createSvgIconsPlugin } from 'vite-plugin-svg-icons'
 import { buildSync } from 'esbuild'
@@ -417,6 +418,85 @@ test('reset requires confirmation and leaves an empty player ready for the next 
   await expect.poll(playing).toBe(true)
   await expect(bar.locator('.play')).toBeEnabled()
   await expect(bar.locator('.track-info')).toContainText('Fixture 2')
+  expect(errors).toEqual([])
+})
+
+test('monthly sync labels fit inside their circles with the main window font rules', async ({}, testInfo) => {
+  await app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    win.setSize(1302, 920)
+    win.webContents.setZoomFactor(1.5)
+  })
+  await page.goto(page.url() + '?ui=1')
+  await page.waitForFunction(() => !!(window as any).playbackProbe)
+  // The isolated player mounts views without App.vue and its forced global text size.
+  const filename = resolve('src/renderer/App.vue')
+  const style = parse(readFileSync(filename, 'utf8')).descriptor.styles[0]
+  const css = compileStyle({ filename, id: 'app', source: style.content, preprocessLang: 'scss' })
+  expect(css.errors).toEqual([])
+  await page.addStyleTag({ content: css.code })
+  await page.evaluate(async () => {
+    const probe = (window as any).playbackProbe
+    probe.data.user = { userId: 42, nickname: 'Layout test' }
+    document.documentElement.dataset.accentTheme = 'rainbow'
+    await probe.navigate('/insights')
+  })
+  const lights = page.locator('.sync-light')
+  await expect(lights).toHaveCount(3)
+  const translations = {
+    en: ['Send', 'Wait', 'Done'],
+    zh: ['待发', '待核', '完成'],
+    zht: ['待發', '待核', '完成']
+  }
+  for (const [language, labels] of Object.entries(translations)) {
+    await page.evaluate((lang) => (window as any).playbackProbe.language(lang), language)
+    await expect(lights).toHaveText(labels)
+    for (const size of [16, 20, 32]) {
+      await page.evaluate(async (size) => {
+        document
+          .querySelector<HTMLElement>('#app')!
+          .style.setProperty('--app-global-font-size', size + 'px')
+        await new Promise(requestAnimationFrame)
+        await document.fonts.ready
+      }, size)
+      if (size === 16) {
+        const panel = page.locator('.sync-traffic-light')
+        await panel.evaluate(async (el) => {
+          el.scrollIntoView({ block: 'center', behavior: 'instant' })
+          await new Promise(requestAnimationFrame)
+          await new Promise(requestAnimationFrame)
+        })
+        const png = await app.evaluate(
+          async ({ BrowserWindow }, box) => {
+            const view = BrowserWindow.getAllWindows()[0].webContents
+            const scale = (n: number) => Math.round(n * view.getZoomFactor())
+            const shot = await view.capturePage({
+              x: scale(box.x),
+              y: scale(box.y),
+              width: scale(box.width),
+              height: scale(box.height)
+            })
+            return shot.toPNG().toString('base64')
+          },
+          (await panel.boundingBox())!
+        )
+        writeFileSync(testInfo.outputPath('sync-' + language + '.png'), Buffer.from(png, 'base64'))
+      }
+      const margins = await lights.evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          const text = range.getBoundingClientRect()
+          const circle = node.getBoundingClientRect()
+          return { left: text.left - circle.left, right: circle.right - text.right }
+        })
+      )
+      for (const { left, right } of margins) {
+        expect(Math.min(left, right), language + ' at ' + size + 'px').toBeGreaterThanOrEqual(2)
+        expect(Math.abs(left - right)).toBeLessThan(1)
+      }
+    }
+  }
   expect(errors).toEqual([])
 })
 

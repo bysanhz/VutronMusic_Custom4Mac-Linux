@@ -210,9 +210,11 @@
               </button>
             </div>
           </div>
-          <div class="sync-traffic-light">
+          <div class="sync-traffic-light" :lang="locale === 'zht' ? 'zh-Hant' : locale">
             <div class="sync-light-row" :class="{ active: totalUnsubmittedSeconds > 0 }">
-              <span class="sync-light red" aria-hidden="true">待发</span>
+              <b class="sync-light red" aria-hidden="true">{{
+                t('insights.footprint.sendLight')
+              }}</b>
               <div class="sync-light-detail">
                 <span class="sync-screen-reader-only">{{
                   t('insights.footprint.pendingUnsubmittedLabel')
@@ -231,24 +233,30 @@
               </div>
             </div>
             <div class="sync-light-row" :class="{ active: submittedNeteaseListenSeconds > 0 }">
-              <span class="sync-light amber" aria-hidden="true">待核</span>
+              <b class="sync-light amber" aria-hidden="true">{{
+                t('insights.footprint.waitLight')
+              }}</b>
               <div class="sync-light-detail">
                 <span class="sync-screen-reader-only">{{
                   t('insights.footprint.pendingSubmittedLabel')
                 }}</span>
                 <strong>{{
                   unanchoredDayCount > 0
-                    ? t('insights.footprint.dateAuditAwaitingDays', { count: unanchoredDayCount })
+                    ? t('insights.footprint.dateAuditAwaitingDays', { count: awaitingDayCount })
                     : formatPendingListenDuration(submittedNeteaseListenSeconds)
                 }}</strong>
-                <small v-if="unanchoredDayCount > 0">{{ t('insights.footprint.dateAuditSeeBelow') }}</small>
+                <small v-if="unanchoredDayCount > 0">{{
+                  t('insights.footprint.unanchoredDays', { count: unanchoredDayCount })
+                }}</small>
               </div>
             </div>
             <div
               class="sync-light-row"
               :class="{ active: visiblePendingNeteaseListenSeconds <= 0 }"
             >
-              <span class="sync-light green" aria-hidden="true">完成</span>
+              <b class="sync-light green" aria-hidden="true">{{
+                t('insights.footprint.doneLight')
+              }}</b>
               <div class="sync-light-detail">
                 <span class="sync-screen-reader-only">{{
                   t('insights.footprint.pendingSyncedLabel')
@@ -1063,6 +1071,9 @@ watch([datedAudits, monthReportHealth, monthReportRegressionCheckedAt], async ()
   await nextTick()
   positionDateAudit()
 })
+const awaitingDayCount = computed(
+  () => datedAudits.value.filter((row) => row.unverifiedSeconds > 0).length
+)
 const unanchoredDayCount = computed(
   () => datedAudits.value.filter((row) => row.withoutBaselineSeconds > 0).length
 )
@@ -2536,17 +2547,24 @@ body[data-theme='dark'] .dated-audit-toggle {
   display: grid;
   width: 36px;
   height: 36px;
-  place-items: center;
+  place-content: center;
   border-radius: 50%;
   box-shadow: inset 0 2px 5px rgb(0 0 0 / 22%);
   color: #fff;
-  font-size: 11px;
+  font-size: clamp(11px, var(--app-global-font-size, 11px), 14px);
   font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
   letter-spacing: 0.02em;
   opacity: 0.58;
   transition:
     opacity 0.2s ease,
     box-shadow 0.2s ease;
+
+  &:lang(en) {
+    font-size: 10px;
+    letter-spacing: normal;
+  }
 }
 
 .sync-light.red,

@@ -5,7 +5,7 @@ export const inspectFontLayout = () => {
   const identify = (el: HTMLElement) => `${el.tagName.toLowerCase()}.${el.className}`
   const candidates = [
     ...main.querySelectorAll<HTMLElement>(
-      'h1,h2,h3,p,dt,dd,button,strong,small,label,.tab,.text,.title,.subtitle,.content-info > div,.section-one,.tabs-row,.sync-status-panel,.sync-status-help,.hero,.window-scale-font-label'
+      'h1,h2,h3,p,dt,dd,button,strong,small,label,.tab,.text,.title,.subtitle,.content-info > div,.section-one,.tabs-row,.sync-status-panel,.sync-light,.sync-status-help,.hero,.window-scale-font-label'
     ),
     ...document.querySelectorAll<HTMLElement>('.player button,.player strong,.player .text')
   ]
