@@ -10,7 +10,10 @@ export const AUDIO_LEVELS = [
   'jymaster'
 ] as const
 export type AudioLevel = (typeof AUDIO_LEVELS)[number]
+export type AudioPreference = AudioLevel | 'auto'
 export type AudioQuality = {
+  automatic?: boolean
+  fallback?: 'permission' | 'unavailable' | 'returned'
   requested?: AudioLevel
   actual?: AudioLevel
   format?: string
@@ -21,6 +24,17 @@ export type AudioQuality = {
 
 export const audioLevel = (value: unknown): AudioLevel | undefined =>
   AUDIO_LEVELS.includes(value as AudioLevel) ? (value as AudioLevel) : undefined
+
+/** Only use explicit level names. Bitrate alone cannot distinguish spatial and lossless formats. */
+export const automaticAudioLevel = (
+  ceiling: unknown,
+  privilege?: Record<string, unknown>
+): AudioLevel => {
+  const caps = [ceiling, privilege?.playMaxBrLevel, privilege?.maxBrLevel].map(audioLevel)
+  return AUDIO_LEVELS[
+    Math.min(...caps.map((cap) => (cap ? AUDIO_LEVELS.indexOf(cap) : AUDIO_LEVELS.length - 1)))
+  ]
+}
 
 export const audioQualityFromResponse = (requested: unknown, item: any): AudioQuality => ({
   requested: audioLevel(requested),
@@ -63,6 +77,8 @@ export const playbackInfo = (track: any) => {
         : '',
     actual,
     requested,
+    automatic: quality.automatic === true,
+    fallback: quality.fallback,
     substituted: Boolean(actual && requested && actual !== requested),
     format:
       typeof quality.format === 'string' && /^[a-z0-9]{2,8}$/i.test(quality.format)

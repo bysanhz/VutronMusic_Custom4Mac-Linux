@@ -11,7 +11,11 @@ export type ProcessWorkingSet = { pid: number; workingSetMiB: number }
 
 /** No /proc traversal, resource dumps, debugger attachment or process URLs in the result. */
 export const summarizeRuntimeMemory = (
-  processes: readonly { pid: number; memory: { workingSetSize?: number; privateBytes?: number } }[],
+  processes: readonly {
+    pid: number
+    type?: string
+    memory: { workingSetSize?: number; privateBytes?: number }
+  }[],
   mainPid: number,
   desktopLyricsPids: ReadonlySet<number>,
   platform: string,
@@ -26,7 +30,9 @@ export const summarizeRuntimeMemory = (
       : null
   }
   const main = processes.find((item) => item.pid === mainPid)
-  const lyrics = processes.filter((item) => desktopLyricsPids.has(item.pid))
+  const others = processes.filter((item) => item.pid !== mainPid)
+  const lyrics = others.filter((item) => desktopLyricsPids.has(item.pid))
+  const rest = others.filter((item) => !desktopLyricsPids.has(item.pid))
   return {
     sampledAt,
     platform,
@@ -35,6 +41,8 @@ export const summarizeRuntimeMemory = (
     mainPrivateMiB: platform === 'win32' ? toMiB(main?.memory.privateBytes) : null,
     desktopLyricsCount: lyrics.length,
     desktopLyricsWorkingSetMiB: sum(lyrics),
+    gpuWorkingSetMiB: sum(rest.filter((item) => item.type === 'GPU')),
+    otherWorkingSetMiB: sum(rest.filter((item) => item.type !== 'GPU')),
     appWorkingSetMiB: sum(processes),
     processCount: processes.length
   }

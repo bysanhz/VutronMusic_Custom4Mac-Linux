@@ -2,6 +2,7 @@ import { test, expect, _electron } from '@playwright/test'
 import { build } from 'esbuild'
 import { createServer } from 'vite'
 import Vue from '@vitejs/plugin-vue'
+import { createSvgIconsPlugin } from 'vite-plugin-svg-icons'
 import { mkdtempSync, writeFileSync, appendFileSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -27,7 +28,13 @@ test('real contextBridge cancellation releases only player callbacks and preserv
     configFile: false,
     cacheDir: join(directory, 'cache'),
     root: resolve('tests/fixtures/player-playback'),
-    plugins: [Vue()],
+    plugins: [
+      Vue(),
+      createSvgIconsPlugin({
+        iconDirs: [resolve('src/renderer/assets/icons')],
+        symbolId: 'icon-[dir]-[name]'
+      })
+    ],
     resolve: {
       alias: {
         '@': resolve('src'),

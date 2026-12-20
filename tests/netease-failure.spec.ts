@@ -28,6 +28,7 @@ test('preserves risk-control business codes through both upstream and Axios erro
   }
   for (const error of [
     { status: 400, body, cookie: ['private-cookie'] },
+    { status: 400, body: { ...body, msg: { code: 'bad request' } } },
     { response: { status: 400, data: body }, config: { cookie: 'private-cookie' } }
   ]) {
     const summary = summarizeNeteaseFailure(error)

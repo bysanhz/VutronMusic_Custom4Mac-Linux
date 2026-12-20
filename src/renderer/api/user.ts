@@ -79,6 +79,7 @@ export function likedMVs(params) {
     method: 'get',
     params: {
       limit: params.limit,
+      offset: params.offset ?? 0,
       timestamp: new Date().getTime()
     }
   })

@@ -47,7 +47,7 @@
     "memoryCopying": "Creating snapshot…",
     "memoryCopied": "Diagnostics copied",
     "memoryCopyFailed": "Copy failed. Please retry.",
-    "memoryScope": "Samples only while this page is visible; keeps at most 60 points. The sum covers Electron-reported processes and may count shared pages repeatedly. JS Heap is an estimate, separate from physical memory. Copy diagnostics for details.",
+    "memoryScope": "Normally keeps 60 visible samples. Recording continues in memory every 10 s for up to 30 min with the panel closed. Shared pages may be counted twice.",
     "networkStatus": "Network status",
     "deviceNetwork": "Device online flag",
     "networkConnected": "Connected",
@@ -65,7 +65,7 @@
     "networkPoor": "Unstable",
     "networkUnknown": "Awaiting data",
     "networkLatency": "Request latency (median)",
-    "networkRecentFailures": "Recent failed requests",
+    "networkRecentFailures": "API connection failures",
     "networkAudioBuffer": "Online track buffer",
     "networkTest": "Test",
     "networkTestTitle": "Test the NetEase API connection",
@@ -73,8 +73,21 @@
     "networkTestingStatus": "Requesting a public NetEase endpoint…",
     "networkTestSuccess": "API test passed · {latency} ms",
     "networkTestFailed": "API test failed · {latency} ms",
-    "networkStatusScope": "Device status is the system's online flag. Quality uses up to 12 requests from the last 2 minutes and needs at least 3. The manual test checks NetEase's API, not audio downloads.",
-    "logoutConfirm": "Log out now?"
+    "networkStatusScope": "Rated on 3–12 API requests in 2 min. Refusals and source errors are separate. Test checks API connectivity only.",
+    "logoutConfirm": "Log out now?",
+    "memoryGpu": "GPU working set",
+    "memoryOther": "Other processes",
+    "memoryStart": "Record for 30 min",
+    "memoryStop": "Stop recording",
+    "memoryClear": "Clear history",
+    "recordingActive": "Recording · {seconds} s · Changes",
+    "recordingStopped": "Stopped · {seconds} s · Changes",
+    "apiIssues": "API refusals",
+    "sourceIssues": "Source errors",
+    "risk": "Restricted -460",
+    "login": "Sign in",
+    "limited": "Rate limit",
+    "denied": "Denied"
   },
   "home": {
     "recommendPlaylist": "Recommended Playlists",
@@ -705,11 +718,11 @@
         "lossless": "Lossless",
         "standard": "Standard",
         "higher": "Higher",
-        "exhigh": "Very High",
-        "jyeffect": "HD Surround",
-        "sky": "Immersive Surround",
-        "vivid": "Spatial Audio",
-        "jymaster": "Master Quality"
+        "exhigh": "HQ",
+        "jyeffect": "Spatial Audio",
+        "sky": "Surround Audio",
+        "vivid": "Vivid Audio",
+        "jymaster": "Master"
       },
       "lyricBackground": {
         "text": "Show lyrics background",
@@ -887,7 +900,7 @@
       },
       "enableFlac": {
         "text": "Enable FLAC",
-        "desc": "Clear song cache after enabling for changes to take effect"
+        "desc": "Refresh individual cached songs in Library & cache."
       },
       "sourceSearchMode": {
         "text": "Audio Source Search Mode",
@@ -1054,7 +1067,8 @@
     "audioSourceUnavailable": "No playable source is available for {name}",
     "audioSourceRetrying": "Playback failed for {name}. Refreshing the audio source…",
     "audioPlaybackFailedNext": "Playback failed for {name}. Skipping to the next track…",
-    "usingLocalFile": "Playing the local file"
+    "usingLocalFile": "Playing the local file",
+    "outputDeviceFailed": "Could not switch audio output. The previous device is still selected."
   },
   "next": {
     "nowPlaying": "Now Playing",
@@ -1166,7 +1180,11 @@
       "sevenDayTrendHoursMinutes": "{hours} hr {minutes} min",
       "sevenDayTrendUnknown": "No report data",
       "sevenDayTrendAverage": "Avg {duration}",
-      "sevenDayTrendPartialAverage": "Avg ({days}d) {duration}"
+      "sevenDayTrendPartialAverage": "Avg ({days}d) {duration}",
+      "sendLight": "Send",
+      "waitLight": "Wait",
+      "doneLight": "Done",
+      "unanchoredDays": "Missing baseline on {count} day(s)"
     },
     "style": {
       "title": "Style Explorer 2.0",
@@ -1266,7 +1284,9 @@
     "collected": "Saved",
     "uncollect": "Remove from collection",
     "publishTime": "Published: {time}",
-    "playCount": "Plays: {count}"
+    "playCount": "Plays: {count}",
+    "quality": "Video resolution",
+    "retryLikes": "Retry like status"
   },
   "dailyTracks": {
     "title": "Daily Recommendations",
@@ -1461,7 +1481,7 @@
     "unknownQualityHint": "This source has no reliable quality metadata. Your preference and bitrate do not establish actual quality.",
     "substituted": "Requested {requested}; this track returned {actual}.",
     "preferredQuality": "Preferred quality",
-    "preferredQualityHint": "Applies the next time a NetEase source loads. If your preferred quality is unavailable, the player tries lower options and keeps your preference.",
+    "preferredQualityHint": "Switches online tracks now and tries lower options if needed. Keeps your preference. Local files and music servers are unaffected.",
     "qualityGuide": {
       "title": "Quality and membership",
       "accountLevel": "Lv. 7 and similar levels track Vinyl membership progress. Available quality depends on your membership type and the audio offered for each track.",
@@ -1525,7 +1545,20 @@
       "network": "Source connection failed. Check your network or proxy.",
       "timeout": "The source request timed out. Try again later.",
       "unavailable": "No playable source is currently available."
-    }
+    },
+    "auto": "Auto · best available",
+    "autoChose": "Auto selected {level}.",
+    "switch": {
+      "loading": "Preparing a new source…",
+      "failed": "Switch failed. Original source and preference kept."
+    },
+    "retry": "Retry",
+    "reason": {
+      "returned": "NetEase returned a different level without a reason.",
+      "permission": "Only a preview was available. Using a full track instead.",
+      "unavailable": "The preferred level had no playable URL. A lower level was tried."
+    },
+    "reloadOnline": "Reload online at preferred quality"
   },
   "settingsLayout": {
     "intro": "Choose a category or search for a setting.",
@@ -1587,5 +1620,18 @@
       "troubleshooting": "Troubleshooting",
       "backup": "Settings backup"
     }
+  },
+  "cacheManager": {
+    "title": "Manage cached tracks",
+    "refresh": "Fetch again",
+    "remove": "Delete",
+    "confirm": "Confirm deletion",
+    "pending": "Working…",
+    "done": "Cache updated",
+    "oldPath": "Outside the current cache folder",
+    "inUse": "In use. Switch tracks to manage.",
+    "error": "Failed. Check your connection or cache folder.",
+    "empty": "No matching tracks",
+    "search": "Find a cached track"
   }
 }

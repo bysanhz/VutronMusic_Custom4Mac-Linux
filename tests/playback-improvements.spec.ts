@@ -1,5 +1,10 @@
 import { test, expect } from '@playwright/test'
-import { audioQualityFromResponse, playbackInfo } from '../src/shared/playbackInfo'
+import {
+  AUDIO_LEVELS,
+  automaticAudioLevel,
+  audioQualityFromResponse,
+  playbackInfo
+} from '../src/shared/playbackInfo'
 import {
   classifyPlaybackFailure,
   classifyRendererDelay,
@@ -8,6 +13,16 @@ import {
 } from '../src/shared/playbackRecovery'
 import { playbackDiagnosis } from '../src/shared/playbackDiagnosis'
 import { findLyricIndex } from '../src/renderer/utils/lyricTimeline'
+
+test('auto quality respects explicit account and track ceilings in the same order as the UI', () => {
+  expect(automaticAudioLevel('jyeffect', { playMaxBrLevel: 'vivid' })).toBe('jyeffect')
+  expect(automaticAudioLevel('jymaster', { playMaxBrLevel: 'sky', maxBrLevel: 'vivid' })).toBe(
+    'vivid'
+  )
+  expect(automaticAudioLevel('exhigh', { maxBrLevel: 'lossless' })).toBe('exhigh')
+  expect(automaticAudioLevel(undefined, { pl: 999000 })).toBe('jymaster')
+  expect([...AUDIO_LEVELS].reverse().slice(0, 3)).toEqual(['jymaster', 'sky', 'vivid'])
+})
 
 test('quality is established by the returned level, never the preference or bitrate', () => {
   const info = playbackInfo({

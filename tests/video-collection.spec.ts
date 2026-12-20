@@ -171,6 +171,19 @@ test.beforeAll(async () => {
                 { vid: 'A1B2C3', type: 1, title: 'Video lesson', creator: [] },
                 { vid: 'GONE', type: 1, title: 'Unavailable video', creator: [] }
               ]
+              if (mode === 'long-collection') {
+                const offset = Number(url.searchParams.get('offset'))
+                const count = 1050
+                body.count = count
+                body.data = Array.from(
+                  { length: Math.min(Number(url.searchParams.get('limit')), count - offset) },
+                  (_, index) => ({
+                    vid: 'LONG-' + (offset + index),
+                    type: 1,
+                    title: 'Concert ' + (offset + index)
+                  })
+                )
+              }
               if (mode === 'saved-scroll') {
                 body.data = Array.from({ length: 60 }, (_, index) => ({
                   vid: 'SAVED-' + index,
@@ -189,6 +202,12 @@ test.beforeAll(async () => {
             else if (url.pathname === '/mv/all' && latestGate) void latestGate.then(send)
             else if (url.pathname === '/video/sub' && subscriptionGate)
               void subscriptionGate.then(send)
+            else if (
+              mode === 'slow-details' &&
+              (url.pathname === '/mv/detail/info' ||
+                (url.pathname === '/mv/url' && url.searchParams.get('r') === '720'))
+            )
+              setTimeout(send, 2500)
             else if (url.pathname === '/mv/detail' && delayMv) setTimeout(send, 250)
             else send()
           })
@@ -295,6 +314,96 @@ test('searches, confirms batch removal and preserves failed video selections', a
     .click()
   await expect(page.getByRole('status')).toHaveText('已取消收藏 1 项')
   await expect(page.locator('.mv')).toHaveCount(1)
+  expect(errors).toEqual([])
+})
+
+test('all saved pages are searchable, windowed and restored at the selected card', async () => {
+  mode = 'long-collection'
+  await page.getByRole('button', { name: '刷新收藏' }).click()
+  await expect
+    .poll(() => page.evaluate(() => (window as any).videoProbe.data.liked.mvs.length))
+    .toBe(1050)
+  expect(calls.filter((c) => c.path === '/mv/sublist').map((c) => c.params.offset)).toEqual([
+    '0',
+    '200',
+    '400',
+    '600',
+    '800',
+    '1000'
+  ])
+  expect(await page.locator('.mv').count()).toBeLessThan(80)
+  await page.getByRole('searchbox').fill('Concert 1049')
+  await expect(page.locator('.mv')).toHaveCount(1)
+  await page.getByRole('searchbox').fill('')
+  await page.locator('#main').evaluate((el) => (el.scrollTop = el.scrollHeight))
+  const end = page.locator('[data-video-key="video:LONG-1049"]')
+  await expect(end).toBeInViewport()
+  const top = (await end.boundingBox())!.y
+  await end.getByRole('link').click()
+  await expect(page.locator('.video-info .title')).toContainText('Video lesson')
+  await page.evaluate(() => (window as any).videoProbe.router.back())
+  await expect
+    .poll(async () => Math.abs(((await end.boundingBox())?.y ?? -1000) - top))
+    .toBeLessThan(12)
+  expect(errors).toEqual([])
+})
+
+test('starts playback before slow likes and alternative qualities and keeps the loaded media element', async () => {
+  mode = 'slow-details'
+  await navigate('123', 'mv')
+  await expect
+    .poll(() => page.locator('video').evaluate((v: HTMLVideoElement) => v.readyState))
+    .toBeGreaterThan(0)
+  await expect(page.getByRole('button', { name: '点赞' })).toBeDisabled()
+  await page.locator('video').evaluate((v) => (v.dataset.initial = 'yes'))
+  await expect(page.locator('.video-quality')).toBeVisible()
+  await expect(page.locator('video')).toHaveAttribute('data-initial', 'yes')
+  await expect(page.getByRole('button', { name: '点赞' })).toBeEnabled()
+  await page.locator('.video-quality').selectOption('720')
+  await expect(page.locator('.video-quality')).toHaveValue('720')
+  await expect
+    .poll(() => page.locator('video').evaluate((v: HTMLVideoElement) => v.readyState))
+    .toBeGreaterThan(0)
+  await navigate('A1B2C3', 'video')
+  await expect(page.locator('.video-info .title')).toContainText('Video lesson')
+  mode = 'ready'
+  await navigate('123', 'mv')
+  await expect(page.locator('.video-quality')).toHaveValue('720')
+  expect(errors).toEqual([])
+})
+
+test('Chinese collection controls and mixed video cards fit the same row width', async ({}, testInfo) => {
+  await page.route('https://covers.test/**', (route) => {
+    const key = new URL(route.request().url()).pathname.slice(1)
+    const file = key === 'forest' ? 'default.jpg' : 'branding/recommend-' + key + '.jpg'
+    return route.fulfill({
+      contentType: 'image/jpeg',
+      body: readFileSync(resolve('src/public/images/' + file))
+    })
+  })
+  await page.evaluate(() => {
+    const cards = [
+      ['forest', '林间片刻', '晨光'],
+      ['beach', '海风与钢琴', '日落电台'],
+      ['sakura', '四月的信', '春日合奏团'],
+      ['snow', '雪夜来信', '北方小调']
+    ]
+    ;(window as any).videoProbe.data.liked.mvs = cards.map(([cover, title, artistName], i) => ({
+      vid: String(i + 100),
+      type: i % 2,
+      title,
+      artistName,
+      coverUrl: 'https://covers.test/' + cover
+    }))
+  })
+  const panel = page.locator('.library-videos')
+  await expect(panel.locator('.mv')).toHaveCount(4)
+  await panel
+    .locator('img')
+    .evaluateAll((images) => Promise.all(images.map((i) => (i as HTMLImageElement).decode())))
+  await page.mouse.move(0, 0)
+  await panel.screenshot({ path: testInfo.outputPath('videos-zh.png'), animations: 'disabled' })
+  expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
   expect(errors).toEqual([])
 })
 

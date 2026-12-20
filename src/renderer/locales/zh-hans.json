@@ -47,7 +47,7 @@
     "memoryCopying": "正在生成快照…",
     "memoryCopied": "诊断信息已复制",
     "memoryCopyFailed": "复制失败，请重试",
-    "memoryScope": "仅在此页可见时采样，最多保留 60 点。合计统计 Electron 已报告的进程，共享页可能重复计入。JS Heap 为估算，不等于物理内存；详细分类见诊断快照。",
+    "memoryScope": "默认仅在面板可见时采样，保留 60 点。手动记录每 10 秒采样，关闭面板后继续，最多 30 分钟，仅存于内存。合计可能重复计算共享页。",
     "networkStatus": "网络情况",
     "deviceNetwork": "设备联机标志",
     "networkConnected": "已联网",
@@ -65,7 +65,7 @@
     "networkPoor": "不稳定",
     "networkUnknown": "待检测",
     "networkLatency": "请求延迟（中位数）",
-    "networkRecentFailures": "近期请求失败",
+    "networkRecentFailures": "接口连接失败",
     "networkAudioBuffer": "在线歌曲缓冲",
     "networkTest": "测试",
     "networkTestTitle": "测试网易云接口连接",
@@ -73,8 +73,21 @@
     "networkTestingStatus": "正在请求网易云公开接口…",
     "networkTestSuccess": "接口测试成功 · {latency} ms",
     "networkTestFailed": "接口测试失败 · {latency} ms",
-    "networkStatusScope": "设备状态取系统联机标志；质量按近 2 分钟最多 12 次请求估算，少于 3 次不评级。手动测试仅测网易云接口，不测歌曲下载。",
-    "logoutConfirm": "确定要退出登录吗？"
+    "networkStatusScope": "近 2 分钟最多 12 次接口请求，少于 3 次不评级。接口拒绝与音源异常单列。测试仅检查接口连通性。",
+    "logoutConfirm": "确定要退出登录吗？",
+    "memoryGpu": "GPU 工作集",
+    "memoryOther": "其他进程工作集",
+    "memoryStart": "后台记录 30 分钟",
+    "memoryStop": "停止记录",
+    "memoryClear": "清除记录",
+    "recordingActive": "正在记录 · {seconds} 秒 · 各项增量",
+    "recordingStopped": "记录已停止 · {seconds} 秒 · 各项增量",
+    "apiIssues": "接口拒绝",
+    "sourceIssues": "音源请求异常",
+    "risk": "风控 -460",
+    "login": "需登录",
+    "limited": "限流",
+    "denied": "请求被拒"
   },
   "home": {
     "recommendPlaylist": "推荐歌单",
@@ -706,7 +719,7 @@
         "standard": "标准",
         "higher": "较高",
         "exhigh": "极高",
-        "jyeffect": "高清环绕声",
+        "jyeffect": "高清臻音",
         "sky": "沉浸环绕声",
         "vivid": "臻音全景声",
         "jymaster": "超清母带"
@@ -887,7 +900,7 @@
       },
       "enableFlac": {
         "text": "启用FLAC",
-        "desc": "启用后需要清除歌曲缓存才能生效"
+        "desc": "已缓存的歌曲可在「音乐库与缓存」中单独重新获取。"
       },
       "sourceSearchMode": {
         "text": "音源搜索模式",
@@ -1054,7 +1067,8 @@
     "audioSourceUnavailable": "歌曲 {name} 暂无可用音源",
     "audioSourceRetrying": "歌曲 {name} 播放失败，正在重新获取音源…",
     "audioPlaybackFailedNext": "歌曲 {name} 播放失败，正在切换下一首…",
-    "usingLocalFile": "使用本地文件播放"
+    "usingLocalFile": "使用本地文件播放",
+    "outputDeviceFailed": "切换输出设备失败，已保留原输出。"
   },
   "next": {
     "nowPlaying": "正在播放",
@@ -1166,7 +1180,11 @@
       "sevenDayTrendHoursMinutes": "{hours}小时{minutes}分钟",
       "sevenDayTrendUnknown": "暂无数据",
       "sevenDayTrendAverage": "平均 {duration}",
-      "sevenDayTrendPartialAverage": "{days}天平均 {duration}"
+      "sevenDayTrendPartialAverage": "{days}天平均 {duration}",
+      "sendLight": "待发",
+      "waitLight": "待核",
+      "doneLight": "完成",
+      "unanchoredDays": "其中 {count} 天缺少上报前基准"
     },
     "style": {
       "title": "曲风漫游 2.0",
@@ -1266,7 +1284,9 @@
     "collected": "已收藏",
     "uncollect": "取消收藏",
     "publishTime": "发布时间：{time}",
-    "playCount": "播放次数：{count}"
+    "playCount": "播放次数：{count}",
+    "quality": "视频清晰度",
+    "retryLikes": "重试加载点赞状态"
   },
   "dailyTracks": {
     "title": "每日歌曲推荐",
@@ -1461,7 +1481,7 @@
     "unknownQualityHint": "来源未提供可靠音质信息，不按设置值或码率推断。",
     "substituted": "请求{requested}，本曲实际返回{actual}。",
     "preferredQuality": "首选音质",
-    "preferredQualityHint": "下次加载网易云音源时生效。首选档不可用时会尝试较低音质，首选设置会保留。",
+    "preferredQualityHint": "在线歌曲立即尝试切换。首选档不可用时会尝试较低音质，保留首选设置。本地文件和音乐服务器不受影响。",
     "qualityGuide": {
       "title": "音质与会员说明",
       "accountLevel": "Lv.7 等是黑胶会员成长等级。可用音质取决于开通的会员类型和歌曲提供的音源。",
@@ -1525,7 +1545,20 @@
       "network": "音源连接失败，请检查网络或代理。",
       "timeout": "音源请求超时，请稍后重试。",
       "unavailable": "当前没有可用音源。"
-    }
+    },
+    "auto": "自动选择最高可用音质",
+    "autoChose": "自动选择了{level}。",
+    "switch": {
+      "loading": "正在准备新音源，原曲继续播放。",
+      "failed": "切换失败，已保留原音源和首选设置。"
+    },
+    "retry": "重试",
+    "reason": {
+      "returned": "网易云直接返回了其他档位，未说明原因。",
+      "permission": "首选档只返回了试听片段，已改用完整音源。",
+      "unavailable": "首选档未取得可播放地址，已尝试较低档位。"
+    },
+    "reloadOnline": "按首选音质重新获取在线音源"
   },
   "settingsLayout": {
     "intro": "选择分类，或搜索具体设置项。",
@@ -1587,5 +1620,18 @@
       "troubleshooting": "故障排查",
       "backup": "设置备份"
     }
+  },
+  "cacheManager": {
+    "title": "管理单曲缓存",
+    "refresh": "重新获取",
+    "remove": "删除",
+    "confirm": "确认删除",
+    "pending": "正在处理…",
+    "done": "缓存已更新",
+    "oldPath": "此文件不在当前缓存目录中",
+    "inUse": "正在使用，切歌后可管理",
+    "error": "操作失败，请检查网络或缓存目录。",
+    "empty": "没有匹配的缓存歌曲",
+    "search": "搜索缓存歌曲"
   }
 }

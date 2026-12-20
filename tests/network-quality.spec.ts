@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import {
   isNeteaseResponseHealthy,
+  requestIssue,
   recordNeteaseFailure,
   summarizeNetworkQuality
 } from '../src/renderer/utils/networkQuality'
@@ -39,6 +40,18 @@ test('treats upstream error bodies inside HTTP 200 as failed requests', () => {
   expect(isNeteaseResponseHealthy(200, { code: 'ETIMEDOUT' })).toBe(false)
   expect(isNeteaseResponseHealthy(502, { code: 200 })).toBe(false)
   expect(isNeteaseResponseHealthy(401, { code: 301 })).toBe(true)
+})
+
+test('separates business rejections from reachability and waits for three latency samples', () => {
+  expect(requestIssue(200, { code: -460 })).toBe('risk')
+  expect(requestIssue(400, { msg: { code: 'ERR_BAD_REQUEST' }, code: -460 })).toBe('risk')
+  expect(requestIssue(200, { msg: { code: '-460' }, code: 200 })).toBe('risk')
+  expect(requestIssue(401, { code: 301 })).toBe('login')
+  expect(requestIssue(429, null)).toBe('limited')
+  expect(requestIssue(200, { code: 200 })).toBeUndefined()
+  expect(summarizeNetworkQuality([{ at: now, elapsedMs: 1600, ok: true }], now).tier).toBe(
+    'unknown'
+  )
 })
 
 test('downgrades failed requests and expires stale measurements', () => {

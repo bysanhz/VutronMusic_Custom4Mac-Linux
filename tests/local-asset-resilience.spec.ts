@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { resolveTrackAsset } from '../src/main/utils/trackAssetResolver'
+import * as managedAudioCache from '../src/main/utils/managedAudioCache'
 import * as failures from '../src/main/utils/neteaseFailure'
 import * as playbackInfo from '../src/shared/playbackInfo'
 import * as playbackRecovery from '../src/shared/playbackRecovery'
@@ -18,6 +19,11 @@ const loadUtils = (
     metadata?: () => Promise<any>
     request?: (config: any) => Promise<any>
     cover?: () => Promise<any>
+    cache?: {
+      directory: string
+      rows: Map<number, any>
+      remove: (url: string) => Promise<void>
+    }
   } = {}
 ) => {
   const nativeRequire = createRequire(resolve('package.json'))
@@ -27,12 +33,28 @@ const loadUtils = (
       get: (key: string) =>
         ({
           'settings.trackInfoOrder': options.order || ['online', 'path', 'embedded'],
-          'settings.musicQuality': 'lossless'
+          'settings.musicQuality': 'lossless',
+          'settings.autoCacheTrack.path': options.cache?.directory,
+          'settings.autoCacheTrack.sizeLimit': 1
         })[key]
     },
     '../log': { warn: (...args: any[]) => warnings.push(args) },
     '../appServer/request': options.request || (async () => []),
     './trackAssetResolver': { resolveTrackAsset },
+    './managedAudioCache': managedAudioCache,
+    './CacheApis': { CacheAPIs: { LocalMusic: 'list', Track: 'track' } },
+    '../cache': {
+      get: (api: string, params: { ids: string }) => ({
+        songs:
+          api === 'list'
+            ? Array.from(options.cache!.rows.values())
+            : [options.cache!.rows.get(Number(params.ids))]
+      })
+    },
+    '../db': {
+      Tables: { Track: 'track' },
+      db: { delete: (_table: string, id: number) => options.cache!.rows.delete(id) }
+    },
     './neteaseFailure': failures,
     '../../shared/playbackInfo': playbackInfo,
     '../../shared/playbackRecovery': playbackRecovery,
@@ -55,6 +77,7 @@ const loadUtils = (
     },
     fs: {
       promises: {
+        rm: options.cache?.remove,
         readFile:
           options.readFile ||
           (async () => {
@@ -180,6 +203,70 @@ test('broken embedded artwork falls through to sidecar artwork, and absent artwo
   const absent = await loadUtils().utils.getPic({ matched: false, filePath: '/missing.flac' })
   expect(absent).toEqual({ pic: null, format: '' })
   expect((await serveLocalCover(async () => absent)).status).toBe(404)
+})
+
+test('eviction cannot delete a newly refreshed cache entry or touch a local song', async () => {
+  const directory = resolve('test-cache')
+  const makeSong = (id: number, name: string) => ({
+    id,
+    type: 'online',
+    cache: true,
+    insertTime: id,
+    size: 1024 ** 2,
+    url: resolve(directory, id + '-320000-' + name + '.mp3')
+  })
+  const original = makeSong(1, 'original')
+  const replacement = makeSong(1, 'replacement')
+  const second = makeSong(2, 'second')
+  const rows = new Map([
+    [1, original],
+    [2, second],
+    [3, { ...makeSong(3, 'local'), type: 'local' }]
+  ])
+  const removed: string[] = []
+  const { utils } = loadUtils({
+    cache: {
+      directory,
+      rows,
+      remove: async (url) => {
+        removed.push(url)
+        if (url === original.url) rows.set(1, replacement)
+      }
+    }
+  })
+  expect(await utils.deleteExcessCache()).toBe(true)
+  expect(removed).toEqual([original.url])
+  expect(rows.get(1)).toEqual(replacement)
+  expect(await utils.deleteExcessCache(true)).toBe(true)
+  expect(removed).toEqual([original.url, replacement.url, second.url])
+  expect([...rows.keys()]).toEqual([3])
+})
+
+test('automatic quality honors both ceilings and skips trial audio before switching', async () => {
+  const levels: string[] = []
+  const { utils } = loadUtils({
+    request: async ({ params }) => {
+      levels.push(params.level)
+      return {
+        data: [
+          {
+            level: params.level,
+            freeTrialInfo: levels.length === 1 ? { end: 30 } : null,
+            url: 'https://example.com/audio.flac'
+          }
+        ]
+      }
+    }
+  })
+  const track = { id: 1, privilege: { playMaxBrLevel: 'sky' } }
+  const source = await utils.getAudioSource(track, '', undefined, 'auto', 'jyeffect')
+  expect(levels).toEqual(['jyeffect', 'hires'])
+  expect(source.audioQuality).toMatchObject({
+    requested: 'jyeffect',
+    actual: 'hires',
+    automatic: true,
+    fallback: 'permission'
+  })
 })
 
 test('risk-control stops after one quality request and still resolves a fallback source', async () => {

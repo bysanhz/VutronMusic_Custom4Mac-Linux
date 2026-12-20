@@ -251,6 +251,31 @@ test('real preload and production IPC sample only on the visible memory page, an
   expect(errors).toEqual([])
 })
 
+test('opt-in memory recording survives closing the panel and can be stopped and cleared', async () => {
+  await page.locator('.network-button').click()
+  await page.locator('#runtime-memory-tab').click()
+  await page.getByRole('button', { name: '后台记录 30 分钟' }).click()
+  await expect(page.locator('.memory-panel')).toContainText('正在记录')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.memory-panel')).toHaveCount(0)
+  await page.locator('.network-button').click()
+  await expect(page.getByRole('button', { name: '停止记录' })).toBeVisible()
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          async () =>
+            (await (window as any).mainApi.invoke('get-runtime-memory')).recording.history.length
+        ),
+      { timeout: 15000, intervals: [1000] }
+    )
+    .toBeGreaterThan(1)
+  await page.getByRole('button', { name: '停止记录' }).click()
+  await expect(page.locator('.memory-panel')).toContainText('记录已停止')
+  await page.getByRole('button', { name: '清除记录' }).click()
+  await expect(page.getByRole('button', { name: '清除记录' })).toHaveCount(0)
+})
+
 test('bounded trends copy through the existing full snapshot without periodic heavy diagnostics', async ({}, testInfo) => {
   test.setTimeout(120000)
   await page.clock.install()

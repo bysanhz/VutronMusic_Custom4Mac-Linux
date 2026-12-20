@@ -10,6 +10,6 @@ test.describe('next-up queue scrolling', () => {
 
     expect(source.match(/:enable-virtual-scroll="false"/g)?.length).toBe(3)
     expect(source).toContain(':padding-bottom="96"')
-    expect(source).toContain('list.value.slice(currentTrackIndex.value + 1, currentTrackIndex.value + 100)')
+    expect(source).toContain('list.value.slice(playerStore.heartModeQueueStart(), currentTrackIndex.value + 100)')
   })
 })

@@ -1,5 +1,6 @@
-import { app, ipcMain, net, webContents } from 'electron'
+import { app, ipcMain, net, webContents, type WebContents } from 'electron'
 import os from 'os'
+import type { MemoryAction, MemoryRecording, RuntimeMemorySample } from '../types/runtimeMemory'
 import path from 'path'
 import { name, version } from '../../package.json'
 import store from './store'
@@ -80,7 +81,10 @@ const installRuntimeDiagnostics = (): void => {
   if (runtime[INSTALL_KEY]) return
   runtime[INSTALL_KEY] = true
 
-  ipcMain.handle('get-runtime-memory', (event) => {
+  ipcMain.handle('get-audio-diagnostics', () => ({ audioRequests: getAudioRequestDiagnostics() }))
+
+  const recordings = new WeakMap<WebContents, MemoryRecording & { stop: () => void }>()
+  const sampleMemory = (sender: WebContents) => {
     const lyricsPids = new Set(
       webContents
         .getAllWebContents()
@@ -89,10 +93,46 @@ const installRuntimeDiagnostics = (): void => {
     )
     return summarizeRuntimeMemory(
       app.getAppMetrics(),
-      event.sender.getOSProcessId(),
+      sender.getOSProcessId(),
       lyricsPids,
       process.platform
     )
+  }
+
+  ipcMain.handle('get-runtime-memory', ({ sender }, action?: MemoryAction) => {
+    const sample = sampleMemory(sender)
+    let session = recordings.get(sender)
+    if (action === 'stop' || action === 'clear') session?.stop()
+    if (action === 'clear') {
+      recordings.delete(sender)
+      return sample
+    }
+    if (action === 'start' && !session?.active) {
+      const history: RuntimeMemorySample[] = [sample]
+      const endAt = sample.sampledAt + 30 * 60_000
+      const stop = () => {
+        clearInterval(timer)
+        sender.removeListener('destroyed', stop)
+        if (session) session.active = false
+      }
+      const timer = setInterval(() => {
+        if (sender.isDestroyed() || Date.now() > endAt + 5_000) return stop()
+        try {
+          const point = sampleMemory(sender)
+          if (point.mainPid !== sample.mainPid) return stop()
+          history.push(point)
+          if (history.length >= 181 || point.sampledAt >= endAt) stop()
+        } catch {
+          stop()
+        }
+      }, 10_000)
+      session = { active: true, history, stop }
+      sender.once('destroyed', stop)
+      recordings.set(sender, session)
+    }
+    return session
+      ? { ...sample, recording: { active: session.active, history: session.history } }
+      : sample
   })
 
   ipcMain.handle('probe-netease-cover-network', async (_event, sources: unknown) => {

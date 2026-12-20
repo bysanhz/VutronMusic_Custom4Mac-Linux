@@ -1,10 +1,28 @@
 import { test, expect } from '@playwright/test'
 import { selectVerifiedAudioCandidate, audioIdentityMismatch } from '../src/shared/audioIdentity'
 import { cachedAudioMismatch } from '../src/main/utils/cachedAudioIdentity'
+import { cacheByteLimit, isManagedCacheTrack } from '../src/main/utils/managedAudioCache'
 import { build } from 'esbuild'
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
+import { readdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
+
+test('cache management only accepts this song in its configured folder and respects small quotas', () => {
+  const directory = resolve('fixture-cache')
+  const song = { id: 12, type: 'online', cache: true, url: join(directory, '12-128000-title.mp3') }
+  expect(isManagedCacheTrack(song, directory)).toBe(true)
+  for (const change of [
+    { id: 1 },
+    { type: 'local' },
+    { cache: false },
+    { url: join(directory, 'cover.jpg') },
+    { url: join(directory, '..', '12-128000-title.mp3') },
+    { url: join(directory, 'extra', '12-128000-title.mp3') }
+  ])
+    expect(isManagedCacheTrack({ ...song, ...change }, directory)).toBe(false)
+  expect(cacheByteLimit(false)).toBe(Infinity)
+  expect(cacheByteLimit(1)).toBe(1048576)
+})
 
 const evidence = JSON.parse(readFileSync('tests/fixtures/audio-identity/luori-kuwo.json', 'utf8'))
 const expected = evidence.expected
@@ -132,7 +150,12 @@ test('cache worker refuses mismatched bytes before rewriting tags or writing a c
               loader: 'ts'
             }))
             b.onLoad({ filter: /workerHttp\.ts$/ }, async () => ({
-              contents: `export async function downloadPublicBuffer(){return {buffer:Buffer.from(globalThis.__audio,'base64'),contentType:'audio/wav',url:'https://example.com/audio.wav'}}`,
+              contents: `export async function downloadPublicBuffer(){throw Error('Unexpected full download')}
+                export async function downloadPublicFile(url,path){
+                  const buffer=Buffer.from(globalThis.__audio,'base64');
+                  await require('node:fs/promises').writeFile(path,buffer,{flags:'wx'});
+                  return {size:buffer.length,contentType:'audio/wav',url}
+                }`,
               loader: 'js'
             }))
           }
@@ -143,8 +166,12 @@ test('cache worker refuses mismatched bytes before rewriting tags or writing a c
     expect(execFileSync(process.execPath, ['-e', code], { encoding: 'utf8' })).toContain(
       'rejected-before-write'
     )
-    expect(existsSync(join(dir, '1-320000-Expected song.wav'))).toBe(false)
-    expect(existsSync(join(dir, '2-320000-Wrong song.wav'))).toBe(true)
+    expect(
+      readdirSync(dir).filter((file) => file.endsWith('.part') || file.startsWith('1-'))
+    ).toEqual([])
+    expect(
+      readdirSync(dir).filter((file) => file.startsWith('2-') && file.endsWith('.wav'))
+    ).toHaveLength(1)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

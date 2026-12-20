@@ -231,6 +231,7 @@ img {
   border-radius: 0.75em;
   width: 100%;
   aspect-ratio: 16 / 9;
+  object-fit: cover;
   user-select: none;
 }
 .shadow {

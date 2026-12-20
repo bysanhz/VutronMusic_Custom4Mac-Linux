@@ -1451,6 +1451,38 @@ test('failed uploads retain their original batch anchor during retry', () => {
   expect(day.totals().accepted).toBe(0)
 })
 
+test('clearing receipts keeps the baseline for a same-day retry', () => {
+  const accountId = 'mixed-clear'
+  const day = dailyBatchHarness(accountId)
+  day.observe(600)
+  day.add(90)
+  const [retry] = recordNeteaseListenSegment({
+    accountId,
+    sessionId: 'retry',
+    startedAt: day.start + 1000,
+    endedAt: day.start + 121000,
+    seconds: 120,
+    params
+  })
+  claimPendingNeteaseListenEntries({ accountId, force: true })
+  prepareNeteaseListenReportBatch([retry.id])
+  markNeteaseListenEntryFailed(retry.id, 'timeout')
+  expect(
+    clearAcceptedNeteaseListenEntries({
+      accountId,
+      rangeStart: day.start,
+      rangeEnd: day.end,
+      periodKey: day.key
+    })
+  ).toBe(1)
+  day.observe(690)
+  claimPendingNeteaseListenEntries({ accountId, force: true })
+  prepareNeteaseListenReportBatch([retry.id])
+  markNeteaseListenEntryAccepted(retry.id)
+  day.observe(810)
+  expect(day.unconfirmed(retry.id)).toBe(0)
+})
+
 test('clearing history leaves future uploads free to use a new pre-upload baseline', () => {
   const accountId = 'cleared-batch',
     day = dailyBatchHarness(accountId)

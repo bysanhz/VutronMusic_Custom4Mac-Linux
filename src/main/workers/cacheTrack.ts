@@ -1,13 +1,16 @@
 import { parentPort as cachePort } from 'node:worker_threads'
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { extname, join } from 'node:path'
 import { fileTypeFromBuffer } from 'file-type'
-import { downloadPublicBuffer } from '../security/workerHttp'
+import { downloadPublicBuffer, downloadPublicFile } from '../security/workerHttp'
 import { resizeCover } from '../utils/resizeCover'
-import { parseBuffer } from 'music-metadata'
+import { parseFile } from 'music-metadata'
 import { audioIdentityMismatch } from '../../shared/audioIdentity'
-import { metadataIdentity } from '../utils/cachedAudioIdentity'
+import { cachedAudioQuality, metadataIdentity } from '../utils/cachedAudioIdentity'
 
+// TagLib's in-memory transformations hold multiple copies of a track.
+const MAX_TAG_EDIT_BYTES = 16 * 1024 * 1024
 const MAX_AUDIO_CACHE_BYTES = 1536 * 1024 * 1024
 const MAX_COVER_BYTES = 20 * 1024 * 1024
 const SAFE_AUDIO_EXTENSIONS = new Set([
@@ -104,10 +107,9 @@ const getFilePath = (
     if (SAFE_AUDIO_EXTENSIONS.has(urlExtension)) extension = urlExtension
   }
 
-  const name = String(track.name || 'track').replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
   const id = String(track.id || 'track').replace(/[^a-zA-Z0-9_-]/g, '_')
   const bitrate = String(track.br ?? 320000).replace(/[^0-9]/g, '') || '320000'
-  return join(audioCachePath, `${id}-${bitrate}-${name}.${extension}`)
+  return join(audioCachePath, `${id}-${bitrate}-${randomUUID()}.${extension}`)
 }
 
 const getPic = async (value: string): Promise<{ pic: Buffer; format: string }> => {
@@ -146,37 +148,49 @@ const updateMetadata = async (audioBuffer: Buffer, track: Record<string, any>) =
 }
 
 const runCacheTask = async (track: Record<string, any>, url: string, audioCachePath: string) => {
-  const audio = await downloadPublicBuffer(url, {
-    maxBytes: MAX_AUDIO_CACHE_BYTES,
-    timeoutMs: 60_000
-  })
-
-  // HTTP 200 并不等于拿到了音频。错误页/登录页送进 TagLib 会产生 INVALID_FORMAT。
-  // 先结合 Content-Type、文件头与 file-type 做快速校验，再进入元数据写入。
-  const validatedContentType = await validateAudioPayload(audio.buffer, audio.contentType)
-  const metadata = await parseBuffer(
-    audio.buffer,
-    { mimeType: validatedContentType },
-    { skipCovers: true }
-  )
-  const mismatch = audioIdentityMismatch(track, metadataIdentity(metadata), false)
-  if (mismatch) throw new Error(`AUDIO_IDENTITY_${mismatch.toUpperCase()}`)
-  const resolvedUrl = new URL(audio.url)
-  const filePath = getFilePath(track, resolvedUrl, validatedContentType, audioCachePath)
-  const modifiedBuffer = await updateMetadata(audio.buffer, track)
-  await fs.promises.writeFile(filePath, Buffer.from(modifiedBuffer))
-  const finalSize = (await fs.promises.stat(filePath)).size
-
-  return {
-    ...track,
-    size: finalSize,
-    url: filePath,
-    cache: true,
-    insertTime: Date.now()
+  const temp = join(audioCachePath, '.' + randomUUID() + '.part')
+  try {
+    const audio = await downloadPublicFile(url, temp, {
+      maxBytes: MAX_AUDIO_CACHE_BYTES,
+      timeoutMs: 60_000
+    })
+    const header = Buffer.alloc(Math.min(audio.size, 64 * 1024))
+    const file = await fs.promises.open(temp, 'r')
+    try {
+      await file.read(header, 0, header.length, 0)
+    } finally {
+      await file.close()
+    }
+    const contentType = await validateAudioPayload(header, audio.contentType)
+    const metadata = await parseFile(temp, { skipCovers: true })
+    const mismatch = audioIdentityMismatch(track, metadataIdentity(metadata), false)
+    if (mismatch) throw new Error('AUDIO_IDENTITY_' + mismatch.toUpperCase())
+    const audioQuality = cachedAudioQuality(track.audioQuality, metadata.format)
+    track.br = audioQuality.bitrate
+    const filePath = getFilePath(track, new URL(audio.url), contentType, audioCachePath)
+    if (audio.size <= MAX_TAG_EDIT_BYTES) {
+      // A missing cover or an unsupported tag format must not discard playable bytes.
+      const tagged = await updateMetadata(await fs.promises.readFile(temp), track).catch(() => null)
+      if (tagged?.length) await fs.promises.writeFile(temp, tagged)
+    }
+    const { size } = await fs.promises.stat(temp)
+    await fs.promises.rename(temp, filePath)
+    return {
+      ...track,
+      type: 'online',
+      audioQuality,
+      size,
+      url: filePath,
+      cache: true,
+      insertTime: Date.now()
+    }
+  } finally {
+    await fs.promises.rm(temp, { force: true })
   }
 }
 
 type CacheTask = {
+  taskId?: string
   type: 'task'
   __taskRevision?: number
   track: Record<string, any>
@@ -190,7 +204,8 @@ let running = false
 let quitRequested = false
 let lastTaskRevision = 0
 
-const getTaskKey = (task: CacheTask) => `${String(task.track?.id || 'track')}::${task.url}`
+const getTaskKey = (task: CacheTask) =>
+  task.taskId || `${String(task.track?.id || 'track')}::${task.url}`
 
 const notifyFinishedWhenIdle = () => {
   if (!running && taskQueue.length === 0) {
@@ -211,7 +226,7 @@ async function processQueue() {
 
   try {
     const result = await runCacheTask(task.track, task.url, task.audioCachePath)
-    cachePort?.postMessage({ type: 'task-done', data: result })
+    cachePort?.postMessage({ type: 'task-done', taskId: task.taskId, data: result })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     console.warn(
@@ -219,6 +234,7 @@ async function processQueue() {
     )
     cachePort?.postMessage({
       type: 'task-error',
+      taskId: task.taskId,
       data: { trackId: task.track?.id, message }
     })
   } finally {

@@ -47,7 +47,7 @@
     "memoryCopying": "正在產生快照…",
     "memoryCopied": "診斷資訊已複製",
     "memoryCopyFailed": "複製失敗，請重試",
-    "memoryScope": "僅在此頁可見時取樣，最多保留 60 點。合計統計 Electron 已回報的程序，共用頁可能重複計入。JS Heap 為估算，不等於實體記憶體；詳細分類見診斷快照。",
+    "memoryScope": "預設僅在面板可見時取樣，保留 60 點。手動記錄每 10 秒取樣，關閉面板後繼續，最多 30 分鐘，僅存於記憶體。合計可能重複計算共享頁。",
     "networkStatus": "網路情況",
     "deviceNetwork": "裝置連線標記",
     "networkConnected": "已連線",
@@ -65,7 +65,7 @@
     "networkPoor": "不穩定",
     "networkUnknown": "待偵測",
     "networkLatency": "請求延遲（中位數）",
-    "networkRecentFailures": "近期請求失敗",
+    "networkRecentFailures": "介面連線失敗",
     "networkAudioBuffer": "線上歌曲緩衝",
     "networkTest": "測試",
     "networkTestTitle": "測試網易雲介面連線",
@@ -73,8 +73,21 @@
     "networkTestingStatus": "正在請求網易雲公開介面…",
     "networkTestSuccess": "介面測試成功 · {latency} ms",
     "networkTestFailed": "介面測試失敗 · {latency} ms",
-    "networkStatusScope": "裝置狀態取系統連線標記；品質按近 2 分鐘最多 12 次請求估計，少於 3 次不評級。手動測試僅測網易雲介面，不測歌曲下載。",
-    "logoutConfirm": "確定要登出嗎？"
+    "networkStatusScope": "近 2 分鐘最多 12 次介面請求，少於 3 次不評級。介面拒絕與音源異常單列。測試僅檢查介面連通性。",
+    "logoutConfirm": "確定要登出嗎？",
+    "memoryGpu": "GPU 工作集",
+    "memoryOther": "其他行程工作集",
+    "memoryStart": "背景記錄 30 分鐘",
+    "memoryStop": "停止記錄",
+    "memoryClear": "清除記錄",
+    "recordingActive": "正在記錄 · {seconds} 秒 · 各項增量",
+    "recordingStopped": "記錄已停止 · {seconds} 秒 · 各項增量",
+    "apiIssues": "介面拒絕",
+    "sourceIssues": "音源請求異常",
+    "risk": "風控 -460",
+    "login": "需登入",
+    "limited": "限流",
+    "denied": "請求遭拒"
   },
   "home": {
     "recommendPlaylist": "推薦歌單",
@@ -706,7 +719,7 @@
         "standard": "標準",
         "higher": "較高",
         "exhigh": "極高",
-        "jyeffect": "高清環繞聲",
+        "jyeffect": "高清臻音",
         "sky": "沉浸環繞聲",
         "vivid": "臻音全景聲",
         "jymaster": "超清母帶"
@@ -887,7 +900,7 @@
       },
       "enableFlac": {
         "text": "啟用FLAC",
-        "desc": "啟用後需要清除歌曲快取才能生效"
+        "desc": "已快取的歌曲可在「音樂庫與快取」中單獨重新取得。"
       },
       "sourceSearchMode": {
         "text": "音源搜尋模式",
@@ -1054,7 +1067,8 @@
     "audioSourceUnavailable": "歌曲 {name} 暫無可用音源",
     "audioSourceRetrying": "歌曲 {name} 播放失敗，正在重新取得音源…",
     "audioPlaybackFailedNext": "歌曲 {name} 播放失敗，正在切換下一首…",
-    "usingLocalFile": "使用本地檔案播放"
+    "usingLocalFile": "使用本地檔案播放",
+    "outputDeviceFailed": "切換輸出裝置失敗，已保留原輸出。"
   },
   "next": {
     "nowPlaying": "正在播放",
@@ -1166,7 +1180,11 @@
       "sevenDayTrendHoursMinutes": "{hours}小時{minutes}分鐘",
       "sevenDayTrendUnknown": "暫無資料",
       "sevenDayTrendAverage": "平均 {duration}",
-      "sevenDayTrendPartialAverage": "{days}天平均 {duration}"
+      "sevenDayTrendPartialAverage": "{days}天平均 {duration}",
+      "sendLight": "待發",
+      "waitLight": "待核",
+      "doneLight": "完成",
+      "unanchoredDays": "其中 {count} 天缺少上報前基準"
     },
     "style": {
       "title": "曲風漫遊 2.0",
@@ -1266,7 +1284,9 @@
     "collected": "已收藏",
     "uncollect": "取消收藏",
     "publishTime": "發佈時間：{time}",
-    "playCount": "播放次數：{count}"
+    "playCount": "播放次數：{count}",
+    "quality": "影片畫質",
+    "retryLikes": "重試載入按讚狀態"
   },
   "dailyTracks": {
     "title": "每日歌曲推薦",
@@ -1461,7 +1481,7 @@
     "unknownQualityHint": "來源未提供可靠音質資訊，不按設定值或位元率推斷。",
     "substituted": "請求{requested}，本曲實際回傳{actual}。",
     "preferredQuality": "偏好音質",
-    "preferredQualityHint": "下次載入網易雲音源時生效。偏好音質無法使用時會嘗試較低音質，偏好設定會保留。",
+    "preferredQualityHint": "線上歌曲立即嘗試切換。首選不可用時會嘗試較低音質，保留首選設定。本機檔案和音樂伺服器不受影響。",
     "qualityGuide": {
       "title": "音質與會員說明",
       "accountLevel": "Lv.7 等是黑膠會員成長等級。可用音質取決於開通的會員類型和歌曲提供的音源。",
@@ -1525,7 +1545,20 @@
       "network": "音源連線失敗，請檢查網路或代理。",
       "timeout": "音源請求逾時，請稍後重試。",
       "unavailable": "目前沒有可用音源。"
-    }
+    },
+    "auto": "自動選擇最高可用音質",
+    "autoChose": "自動選擇了{level}。",
+    "switch": {
+      "loading": "正在準備新音源，原曲繼續播放。",
+      "failed": "切換失敗，已保留原音源和首選設定。"
+    },
+    "retry": "重試",
+    "reason": {
+      "returned": "網易雲直接傳回了其他等級，未說明原因。",
+      "permission": "首選音質只傳回試聽片段，已改用完整音源。",
+      "unavailable": "首選音質未取得可播放位址，已嘗試較低等級。"
+    },
+    "reloadOnline": "依首選音質重新取得線上音源"
   },
   "settingsLayout": {
     "intro": "選擇分類，或搜尋具體設定項目。",
@@ -1587,5 +1620,18 @@
       "troubleshooting": "疑難排解",
       "backup": "設定備份"
     }
+  },
+  "cacheManager": {
+    "title": "管理單曲快取",
+    "refresh": "重新取得",
+    "remove": "刪除",
+    "confirm": "確認刪除",
+    "pending": "正在處理…",
+    "done": "快取已更新",
+    "oldPath": "此檔案不在目前快取目錄中",
+    "inUse": "使用中，切歌後可管理",
+    "error": "操作失敗，請檢查網路或快取目錄。",
+    "empty": "沒有相符的快取歌曲",
+    "search": "搜尋快取歌曲"
   }
 }

@@ -196,6 +196,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="scss">
+@use '../assets/css/compact-controls' as controls;
 .video-discovery {
   color: var(--color-text);
 }
@@ -208,21 +209,7 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 button {
-  min-height: 32px;
-  padding: 8px 12px;
-  border-radius: 9px;
-  color: inherit;
-  background: var(--color-secondary-bg);
-  font: inherit;
-  cursor: pointer;
-}
-button:hover:not(:disabled) {
-  color: var(--color-primary);
-  background: color-mix(in srgb, var(--color-primary) 12%, transparent);
-}
-button:disabled {
-  opacity: 0.45;
-  cursor: default;
+  @include controls.button;
 }
 select,
 input {
@@ -237,12 +224,14 @@ input {
 }
 .video-search {
   display: flex;
+  max-width: 100%;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 .video-search input {
   min-width: 0;
-  width: 190px;
+  width: min(190px, 100%);
 }
 .discovery-status {
   margin: 12px 0 20px;

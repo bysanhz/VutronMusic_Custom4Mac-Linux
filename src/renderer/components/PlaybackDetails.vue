@@ -28,7 +28,9 @@
       }}</p>
       <p
         >{{ t(`playbackInfo.source.${info.source}`)
-        }}<template v-if="info.provider"> · {{ info.provider }}</template></p
+        }}<template v-if="info.source === 'cache' && currentTrack.source === 'netease'">
+          · {{ t('playbackInfo.source.netease') }}</template
+        ><template v-else-if="info.provider"> · {{ info.provider }}</template></p
       >
       <p v-if="info.substituted" class="quality-note">{{
         t('playbackInfo.substituted', {
@@ -39,9 +41,25 @@
       <p v-else-if="!info.actual" class="quality-note">{{
         t('playbackInfo.unknownQualityHint')
       }}</p>
+      <p v-if="info.automatic && info.requested" class="quality-reason">{{
+        t('playbackInfo.autoChose', { level: t('playbackInfo.quality.' + info.requested) })
+      }}</p>
+      <p v-if="info.fallback" class="quality-reason">{{
+        t('playbackInfo.reason.' + info.fallback)
+      }}</p>
       <p class="audio-format">{{ formatDetails || '—' }}</p>
       <fieldset class="quality-options" aria-describedby="quality-options-hint">
         <legend>{{ t('playbackInfo.preferredQuality') }}</legend>
+        <label class="quality-auto">
+          <input
+            type="radio"
+            name="player-audio-quality"
+            value="auto"
+            :checked="general.musicQuality === 'auto'"
+            @change="player.switchAudioQuality('auto')"
+          />
+          {{ t('playbackInfo.auto') }}
+        </label>
         <div class="quality-grid">
           <label
             v-for="level in AUDIO_LEVELS"
@@ -50,14 +68,31 @@
             :data-quality="level"
           >
             <input
-              v-model="general.musicQuality"
+              :checked="general.musicQuality === level"
               type="radio"
               name="player-audio-quality"
               :value="level"
+              @change="player.switchAudioQuality(level)"
             />
             {{ t(`playbackInfo.quality.${level}`) }}
           </label>
         </div>
+        <p v-if="qualitySwitch !== 'idle'" class="switch-status" role="status">{{
+          t('playbackInfo.switch.' + qualitySwitch)
+        }}</p>
+        <button v-if="qualitySwitch === 'failed'" type="button" @click="retry">{{
+          t('playbackInfo.retry')
+        }}</button>
+        <button
+          v-else-if="
+            info.source === 'cache' &&
+            qualitySwitch === 'idle' &&
+            playbackRecovery.phase === 'ready'
+          "
+          type="button"
+          @click="retry"
+          >{{ t('playbackInfo.reloadOnline') }}</button
+        >
         <p id="quality-options-hint" class="quality-options-hint">{{
           t('playbackInfo.preferredQualityHint')
         }}</p>
@@ -86,7 +121,7 @@ import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { usePlayerStore } from '../store/player'
 import { useSettingsStore } from '../store/settings'
-import { AUDIO_LEVELS, playbackInfo, type AudioLevel } from '../../shared/playbackInfo'
+import { AUDIO_LEVELS, audioLevel, playbackInfo, type AudioLevel } from '../../shared/playbackInfo'
 import PlaybackDiagnostics from './PlaybackDiagnostics.vue'
 const { t } = useI18n()
 const qualityGuide = {
@@ -94,7 +129,9 @@ const qualityGuide = {
   vip: ['lossless', 'hires', 'jyeffect'],
   svip: ['vivid', 'sky', 'jymaster']
 } satisfies Record<string, AudioLevel[]>
-const { currentTrack, playbackRecovery } = storeToRefs(usePlayerStore())
+const player = usePlayerStore()
+const { currentTrack, playbackRecovery, qualitySwitch } = storeToRefs(player)
+const retry = () => player.switchAudioQuality(audioLevel(general.value.musicQuality) ?? 'auto')
 const { general } = storeToRefs(useSettingsStore())
 const root = ref<HTMLDetailsElement | null>(null)
 const trigger = ref<HTMLElement | null>(null)
@@ -155,6 +192,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
 </script>
 
 <style scoped lang="scss">
+@use '../assets/css/compact-controls' as controls;
 .playback-details {
   flex: 0 0 auto;
   position: relative;
@@ -212,12 +250,8 @@ button:focus-visible {
   max-height: min(560px, calc(100vh - 110px));
   overflow: auto;
   padding: 12px 14px;
-  box-sizing: border-box;
-  border-radius: 14px;
-  background: var(--color-body-bg);
-  color: var(--color-text);
-  border: 1px solid var(--color-border);
-  box-shadow: 0 8px 32px #0003;
+  @include controls.popover;
+  overflow-x: hidden;
   font-size: 13px;
 }
 .player .playback-popover {
@@ -238,7 +272,7 @@ button {
   font: inherit;
 }
 header button {
-  font-size: 22px;
+  @include controls.close;
 }
 p {
   margin: 4px 0;
@@ -263,6 +297,20 @@ p {
   padding: 0;
   margin-bottom: 6px;
   font-weight: 650;
+}
+.quality-auto {
+  display: flex;
+  gap: 6px;
+  margin: 6px 0 8px;
+  align-items: center;
+  cursor: pointer;
+  accent-color: var(--color-primary);
+}
+.switch-status {
+  color: var(--color-primary);
+}
+.quality-reason {
+  color: var(--color-secondary);
 }
 .quality-grid {
   display: grid;

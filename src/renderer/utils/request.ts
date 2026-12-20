@@ -1,19 +1,28 @@
 import axios, { AxiosError, AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios'
 import { doLogout } from './auth'
 import { buildProxyUrl } from '../../shared/proxySettings'
-import { isNeteaseResponseHealthy, NETEASE_REQUEST_METRIC_EVENT } from './networkQuality'
+import {
+  requestIssue,
+  type RequestIssue,
+  isNeteaseResponseHealthy,
+  NETEASE_REQUEST_METRIC_EVENT
+} from './networkQuality'
 
 const baseUrl = '/netease'
 const requestStartedAt = new WeakMap<object, number>()
 
-const reportRequestMetric = (config: AxiosRequestConfig | undefined, ok: boolean): void => {
+const reportRequestMetric = (
+  config: AxiosRequestConfig | undefined,
+  ok: boolean,
+  issue?: RequestIssue
+): void => {
   if (!config) return
   const startedAt = requestStartedAt.get(config)
   if (startedAt === undefined) return
   requestStartedAt.delete(config)
   window.dispatchEvent(
     new CustomEvent(NETEASE_REQUEST_METRIC_EVENT, {
-      detail: { elapsedMs: Math.round(performance.now() - startedAt), ok }
+      detail: { elapsedMs: Math.round(performance.now() - startedAt), ok, issue }
     })
   )
 }
@@ -27,6 +36,8 @@ const service: AxiosInstance = axios.create({
 service.interceptors.request.use((config: any) => {
   requestStartedAt.set(config, performance.now())
   if (!config.params) config.params = {}
+  if (config.timeout > 0 && config.timeout < 15_000 && config.params.timeout == null)
+    config.params = { ...config.params, timeout: config.timeout }
   let misc: Record<string, any> = {}
   try {
     misc = JSON.parse(localStorage.getItem('settings') || '{}')?.misc || {}
@@ -47,7 +58,7 @@ service.interceptors.request.use((config: any) => {
 service.interceptors.response.use(
   (response: AxiosResponse) => {
     const healthy = isNeteaseResponseHealthy(response.status, response.data)
-    reportRequestMetric(response.config, healthy)
+    reportRequestMetric(response.config, healthy, requestIssue(response.status, response.data))
     if (healthy) window.dispatchEvent(new CustomEvent('vutronmusic-netease-available'))
     else {
       window.dispatchEvent(new CustomEvent('vutronmusic-netease-unavailable'))
@@ -58,7 +69,11 @@ service.interceptors.response.use(
   (error: AxiosError) => {
     if (error.code !== 'ERR_CANCELED') {
       const status = Number(error.response?.status)
-      reportRequestMetric(error.config, isNeteaseResponseHealthy(status, error.response?.data))
+      reportRequestMetric(
+        error.config,
+        isNeteaseResponseHealthy(status, error.response?.data),
+        requestIssue(status, error.response?.data)
+      )
     }
     const { response } = error
     const data = response?.data as any

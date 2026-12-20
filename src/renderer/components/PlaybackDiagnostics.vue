@@ -73,7 +73,7 @@ const refresh = async () => {
   if (pending.value) return
   pending.value = true
   try {
-    const result = await window.mainApi?.invoke('get-runtime-diagnostics')
+    const result = await window.mainApi?.invoke('get-audio-diagnostics')
     if (!active) return
     records.value = Array.isArray(result?.audioRequests) ? result.audioRequests : []
     failed.value = !result

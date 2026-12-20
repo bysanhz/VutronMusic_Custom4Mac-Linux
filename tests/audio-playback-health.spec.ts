@@ -26,8 +26,9 @@ test('batches listening writes and logs audio health events', () => {
   expect(player).toContain('uncommittedSeconds >= NETEASE_LOCAL_CHECKPOINT_SECONDS')
   expect(player).toContain("sendAudioHealthEvent('waiting')")
   expect(player).toContain("sendAudioHealthEvent('stalled')")
-  const loopDelayEvent = "sendAudioHealthEvent('main-thread-delay', extraDelay)"
-  expect(player).toContain(loopDelayEvent)
+  expect(player).toContain('const kind = classifyRendererDelay(document.hidden, advanced)')
+  expect(player).toContain('sendAudioHealthEvent(kind, extraDelay)')
+  expect(main).toContain("'renderer-delay'")
   expect(player).toContain('rendererLoopMaxDelayMs')
   expect(main).toContain("ipcMain.on('audio-health-event'")
   expect(main).toContain("log.warn('[AudioHealth]'")

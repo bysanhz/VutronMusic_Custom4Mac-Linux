@@ -248,22 +248,43 @@ export const useDataStore = defineStore(
       liked.value.mvs = subscribed ? [item, ...remaining] : remaining
     }
 
-    const fetchLikedMVs = () => {
-      if (!isAccountLoggedIn()) return Promise.resolve(false)
+    const fetchLikedMVs = async () => {
+      if (!isAccountLoggedIn()) return false
       const accountId = user.value.userId
-      const revision = likedVideoRevision
-      return likedMVs({ limit: 1000 }).then((result) => {
+      const revision = ++likedVideoRevision
+      const songs = new Map<string, Record<string, any>>()
+      const limit = 200
+      let offset = 0
+      // Commit once. A failed or superseded page must never replace a complete collection.
+      for (;;) {
+        const result = await likedMVs({ limit, offset }).catch(() => null)
         if (
-          result?.code === 200 &&
-          Array.isArray(result.data) &&
-          user.value.userId === accountId &&
-          revision === likedVideoRevision
-        ) {
-          liked.value.mvs = result.data
-          return true
+          result?.code !== 200 ||
+          !Array.isArray(result.data) ||
+          user.value.userId !== accountId ||
+          revision !== likedVideoRevision
+        )
+          return false
+        const before = songs.size
+        for (const row of result.data) {
+          if (!row) continue
+          const { key, id } = videoIdentity(row)
+          if (id && !songs.has(key)) songs.set(key, row)
         }
-        return false
-      })
+        offset += result.data.length
+        const more = result.hasMore ?? result.hasmore ?? result.more
+        const total = Number(result.count ?? result.total)
+        if (
+          !result.data.length ||
+          more === false ||
+          (total > 0 && offset >= total) ||
+          (more == null && !(total > offset) && result.data.length < limit)
+        )
+          break
+        if (songs.size === before) return false
+      }
+      liked.value.mvs = Array.from(songs.values())
+      return true
     }
 
     const fetchCloudDisk = () => {

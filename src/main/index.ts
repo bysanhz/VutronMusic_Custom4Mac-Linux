@@ -43,6 +43,7 @@ import { registerGlobalShortcuts } from './globalShortcut'
 import { initAutoUpdater } from './checkUpdate'
 import log from './log'
 import { lyricLine } from '@/types/music'
+import { audioLevel } from '../shared/playbackInfo'
 import { resolveRuntimeProxyUrl } from '../shared/proxySettings'
 import { getUsableTrackCoverUrl } from '../shared/trackCover'
 import { serveCoverImage, serveLocalCover } from './utils/coverImageResponse'
@@ -840,6 +841,9 @@ class BackGround {
             ids = searchParams.get('id')
             // A media-duration mismatch can disqualify one provider for this retry.
             // Accept only a provider name, never a URL or arbitrary request input.
+            const quality = searchParams.get('quality')
+            const preference = quality === 'auto' ? quality : audioLevel(quality)
+            const ceiling = audioLevel(searchParams.get('ceiling'))
             const rejectedSourceParam = searchParams.get('rejectSource') || ''
             const rejectedSource = /^[a-z][a-z0-9_-]{0,20}$/.test(rejectedSourceParam)
               ? rejectedSourceParam
@@ -851,7 +855,9 @@ class BackGround {
                 if (
                   track.type !== 'local' &&
                   track.cache &&
-                  (rejectedSource === 'cache' || rejectedSource === track.source)
+                  (searchParams.has('fresh') ||
+                    rejectedSource === 'cache' ||
+                    rejectedSource === track.source)
                 ) {
                   track = { ...track, cache: false, url: '' }
                 }
@@ -870,8 +876,11 @@ class BackGround {
                   }
                 }
                 const hasCover = Boolean(getUsableTrackCoverUrl(track))
-
-                if (track?.type !== 'local' && !hasCover) {
+                // Cached privileges can belong to another account. Consult the current
+                // account when Auto reloads the online source of a previously cached song.
+                const refreshPrivilege = preference === 'auto' && !track.cache
+                if (track?.type !== 'local' && (!hasCover || refreshPrivilege)) {
+                  if (refreshPrivilege) track.privilege = undefined
                   const detail = await getTrackDetail(ids, request.signal).catch(() => null)
                   const hydrated = detail?.songs?.[0]
                   if (hydrated) {
@@ -879,6 +888,7 @@ class BackGround {
                     track = {
                       ...hydrated,
                       ...track,
+                      privilege: hydrated.privilege ?? detail.privileges?.[0] ?? track.privilege,
                       al: coverUrl
                         ? { ...hydrated.al, ...track.al, picUrl: coverUrl }
                         : track.al || hydrated.al,
@@ -901,7 +911,9 @@ class BackGround {
                   const { url, br, gain, peak, source, audioQuality } = await getAudioSource(
                     track,
                     rejectedSource,
-                    request.signal
+                    request.signal,
+                    preference,
+                    ceiling
                   )
                   track.url = url
                   track.source = source
@@ -925,10 +937,13 @@ class BackGround {
               }
 
               const track = res.songs[0]
+              track.privilege ??= res.privileges?.[0]
               const { url, br, gain, peak, source, audioQuality } = await getAudioSource(
                 track,
                 rejectedSource,
-                request.signal
+                request.signal,
+                preference,
+                ceiling
               )
               track.url = url
               track.source = source

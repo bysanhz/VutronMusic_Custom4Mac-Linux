@@ -81,8 +81,8 @@ test.describe('player track-state race guards', () => {
     const player = readSource('src/renderer/store/player.ts')
 
     expect(player).toContain('const PLAYBACK_STALL_TIMEOUT_MS = 12_000')
-    expect(player).toContain("addEventListener('stalled', _handleMediaStalled)")
-    expect(player).toContain("addEventListener('error', _handleMediaError)")
+    expect(player).toContain("audio[method]('stalled', _handleMediaStalled)")
+    expect(player).toContain("audio[method]('error', _handleMediaError)")
     expect(player).toContain('const recoverStalledPlayback = async')
     expect(player).toContain('replaceCurrentTrack(track.id, true, resumePosition, rejected)')
     expect(player).toContain('resumePositionOverride: number | null = null')
@@ -94,7 +94,9 @@ test.describe('player track-state race guards', () => {
     const main = readSource('src/main/index.ts')
 
     expect(main).toContain("if (track.type !== 'local' && !track.cache)")
-    expect(main).toMatch(/await getAudioSource\(\s*track,\s*rejectedSource,\s*request.signal\s*\)/)
+    expect(main).toMatch(
+      /await getAudioSource\(\s*track,\s*rejectedSource,\s*request\.signal,\s*preference,\s*ceiling\s*\)/
+    )
     expect(main).toContain('serveAudioProxy(request, proxyFetch)')
     const handler = readSource('src/main/utils/audioProxyResponse.ts')
     expect(handler).toContain('signal: request.signal')

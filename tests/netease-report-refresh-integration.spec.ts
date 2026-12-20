@@ -294,7 +294,7 @@ test('a complete daily report resolves the initial unanchored uploads in one che
   )
   await expandDateAudit()
   await expect(page.locator('.dated-audit-panel')).toContainText(
-    '该日期已按完整日报或上报批次基准核对'
+    '该日期已完成核对；上报批次以同日日报增长为准。'
   )
   const entries = await page.evaluate(() => (window as any).listenProbe.entries())
   expect(entries).toHaveLength(1)

@@ -719,6 +719,7 @@ export const clearAcceptedNeteaseListenEntries = (options: {
   periodKey: string
 }): number => {
   const accountId = normalizeAccountId(options.accountId)
+  const clearedWindows = new Set<string>()
   let cleared = 0
   neteaseListenEntries.value = neteaseListenEntries.value.filter((entry) => {
     const selected =
@@ -728,10 +729,22 @@ export const clearAcceptedNeteaseListenEntries = (options: {
       entry.seconds > (Number(entry.confirmedByPeriod?.[options.periodKey]) || 0)
     if (selected) {
       cleared += 1
-      delete dailyReportWindows[`${entry.accountId}:today:${entry.dateKey}`]
+      const key = `${entry.accountId}:today:${entry.dateKey}`
+      if (entry.reportWindowId === dailyReportWindows[key]?.id) clearedWindows.add(key)
     }
     return !selected
   })
+  // Retried and in-flight uploads keep their original pre-upload baseline.
+  for (const entry of neteaseListenEntries.value) {
+    const key = `${entry.accountId}:today:${entry.dateKey}`
+    if (
+      entry.reportWindowId === dailyReportWindows[key]?.id &&
+      (entry.status !== 'pending' || entry.attempts > 0 || entry.reportAttemptedAt)
+    ) {
+      clearedWindows.delete(key)
+    }
+  }
+  for (const key of clearedWindows) delete dailyReportWindows[key]
   if (cleared > 0) flushNeteaseListenLedger(true)
   return cleared
 }

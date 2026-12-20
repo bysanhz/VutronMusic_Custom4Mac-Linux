@@ -553,7 +553,7 @@
                       }}</strong>
                     </template>
                     <template #option="{ option }">
-                      <strong class="audio-quality-accent" :data-quality="option.value">{{
+                      <strong :class="{ 'audio-quality-accent': option.value !== 'auto' }" :data-quality="option.value">{{
                         option.label
                       }}</strong>
                     </template>
@@ -803,8 +803,9 @@
                     $t('settings.autoCacheTrack.clearCache')
                   }}</button>
                 </div>
-              </div></section
-            >
+              </div>
+              <CacheManager :revision="cacheRevision" />
+            </section>
           </div>
           <div
             v-if="isElectron"
@@ -1305,7 +1306,8 @@ import { VueDraggable } from 'vue-draggable-plus'
 import { useRouter, useRoute } from 'vue-router'
 import PlaybackDiagnostics from '../components/PlaybackDiagnostics.vue'
 import { BUILD_INFO } from '../../shared/buildInfo'
-import { AUDIO_LEVELS, type AudioLevel } from '../../shared/playbackInfo'
+import CacheManager from '../components/CacheManager.vue'
+import { AUDIO_LEVELS } from '../../shared/playbackInfo'
 import { serviceType, serviceName, Appearance, ProxyType } from '@/types/music.d'
 import {
   observeV327SettingsRoot,
@@ -1402,7 +1404,7 @@ const {
 
 const playerStore = usePlayerStore()
 const { resetPlayer } = playerStore
-const { outputDevice, currentTrack } = storeToRefs(playerStore)
+const { outputDevice } = storeToRefs(playerStore)
 
 const confirmResetPlayer = () => {
   if (!window.confirm(t('player.resetPlayerConfirm'))) return
@@ -1605,21 +1607,10 @@ const commitCustomCacheLimit = () => {
   autoCacheTrack.value.sizeLimit = limitMb
 }
 
-const qualityLabelPrefixes: Partial<Record<AudioLevel, string>> = {
-  standard: 'low',
-  higher: 'medium',
-  exhigh: 'high'
-}
-const musicQualityOptions = computed(() =>
-  AUDIO_LEVELS.map((value) => {
-    const prefix = qualityLabelPrefixes[value]
-    const label = value === 'hires' ? 'Hi-Res' : t(`settings.general.musicQuality.${value}`)
-    return {
-      label: prefix ? `${t(`settings.general.musicQuality.${prefix}`)} - ${label}` : label,
-      value
-    }
-  })
-)
+const musicQualityOptions = computed(() => [
+  { value: 'auto', label: t('playbackInfo.auto') },
+  ...AUDIO_LEVELS.map(value => ({ label: t('playbackInfo.quality.' + value), value }))
+])
 
 const embedCoverArtOption = computed(() => [
   { label: t('localMusic.embedCoverArt.none'), value: 0 },
@@ -1859,11 +1850,9 @@ const getCacheTracksInfo = () => {
   })
 }
 
-watch(currentTrack, () => {
-  setTimeout(getCacheTracksInfo, 5000)
-})
-
-window.mainApi?.on('receiveCacheInfo', (_: any, data: { length: number; size: number }) => {
+const cacheRevision = ref(0)
+const stopCacheListener = window.mainApi?.on('receiveCacheInfo', (_: any, data: { length: number; size: number }) => {
+  cacheRevision.value++
   cacheTracksInfo.length = data.length
   cacheTracksInfo.size = data.size
 })
@@ -2109,6 +2098,7 @@ onMounted(() => {
   })
 })
 onBeforeUnmount(() => {
+  stopCacheListener?.()
   if (searchHighlightTimer) clearTimeout(searchHighlightTimer)
   searchResults.value = []
   highlightedSetting = null

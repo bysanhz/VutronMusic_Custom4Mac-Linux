@@ -203,6 +203,14 @@
             }}</strong>
           </div>
           <div class="network-panel-row">
+            <span>{{ t('nav.apiIssues') }}</span>
+            <strong>{{ apiIssues || (qualitySummary.sampleCount ? '0' : '—') }}</strong>
+          </div>
+          <div class="network-panel-row">
+            <span>{{ t('nav.sourceIssues') }}</span>
+            <strong>{{ sourceIssues || '—' }}</strong>
+          </div>
+          <div class="network-panel-row">
             <span>{{ t('nav.networkAudioBuffer') }}</span>
             <strong>{{
               audioBufferSeconds === null ? '—' : `${audioBufferSeconds.toFixed(1)} s`
@@ -277,12 +285,10 @@ const qualitySummary = computed(() =>
 )
 const networkQualityTier = computed(() => {
   if (props.networkIssue === 'offline') return 'offline'
-  if (props.networkIssue === 'netease-unavailable') return 'poor'
   return qualitySummary.value.tier
 })
 const networkQualityLabelKey = computed(() => {
   if (props.networkIssue === 'offline') return 'nav.networkDisconnected'
-  if (props.networkIssue === 'netease-unavailable') return 'nav.networkPoor'
   return `nav.network${networkQualityTier.value[0].toUpperCase()}${networkQualityTier.value.slice(1)}`
 })
 const neteaseStatusKey = computed(() => {
@@ -299,12 +305,53 @@ const handleNeteaseRequestMetric = (event: Event): void => {
   const now = Date.now()
   requestSamples.value = [
     ...requestSamples.value.filter((sample) => now - sample.at <= 120_000),
-    { elapsedMs: metric.elapsedMs, ok: metric.ok, at: now }
+    { elapsedMs: metric.elapsedMs, ok: metric.ok, issue: metric.issue, at: now }
   ].slice(-12)
   qualityNow.value = now
 }
 
+const apiIssues = computed(() => {
+  const recent = requestSamples.value.filter((item) => qualityNow.value - item.at <= 120_000)
+  return ['risk', 'login', 'limited', 'denied']
+    .flatMap((key) => {
+      const n = recent.filter((item) => item.issue === key).length
+      return n ? [t('nav.' + key) + ' ×' + n] : []
+    })
+    .join(' · ')
+})
+const sourceIssues = ref('')
+let readingAudio = false
+const updateAudioIssues = async () => {
+  if (readingAudio) return
+  readingAudio = true
+  try {
+    const data = await window.mainApi?.invoke('get-audio-diagnostics')
+    const recent = (data?.audioRequests || []).filter(
+      (item: any) =>
+        item.kind === 'source' &&
+        Date.now() - Date.parse(item.at) <= 120_000 &&
+        item.phase !== 'api'
+    )
+    const failures = recent.filter((item: any) => item.failure || item.phase === 'unavailable')
+    const key = (
+      {
+        'risk-control': 'risk',
+        'login-required': 'login',
+        'rate-limited': 'limited',
+        permission: 'denied'
+      } as Record<string, string>
+    )[failures.at(-1)?.failure]
+    sourceIssues.value = recent.length
+      ? [key && t('nav.' + key), failures.length + '/' + recent.length].filter(Boolean).join(' · ')
+      : ''
+  } catch {
+    sourceIssues.value = ''
+  } finally {
+    readingAudio = false
+  }
+}
 const refreshAudioBuffer = (): void => {
+  void updateAudioIssues()
   const player = window.vutronmusic
   const track = player?.currentTrack
   const media = player?.media
@@ -402,6 +449,7 @@ const isCurrentRoute = (path: string): boolean => {
 </script>
 
 <style scoped lang="scss">
+@use '../assets/css/compact-controls' as controls;
 .side-nav {
   position: fixed;
   top: 50%;
@@ -608,13 +656,7 @@ const isCurrentRoute = (path: string): boolean => {
     scrollbar-width: none;
     overscroll-behavior: contain;
     padding: 15px;
-    border: 1px solid var(--color-border);
-    border-radius: 14px;
-    // Avoid nested backdrop filters inside the transformed sidebar. An opaque
-    // surface also keeps live page updates from repainting through the popover.
-    background: var(--color-body-bg);
-    box-shadow: 0 10px 28px rgb(0 0 0 / 18%);
-    color: var(--color-text);
+    @include controls.popover;
     font-size: 13px;
     line-height: 1.4;
     text-transform: none;
@@ -663,28 +705,8 @@ const isCurrentRoute = (path: string): boolean => {
     }
 
     .network-panel-close {
-      display: grid;
-      flex: 0 0 26px;
-      place-items: center;
-      width: 26px;
-      height: 26px;
+      @include controls.close;
       margin-left: auto;
-      padding: 0;
-      border: 1px solid var(--color-border);
-      border-radius: 6px;
-      background: var(--color-secondary-bg);
-      color: var(--color-secondary);
-      line-height: 1;
-
-      &:hover {
-        background: var(--color-secondary-bg-for-transparent);
-        color: var(--color-text);
-      }
-
-      &:focus-visible {
-        outline: 2px solid var(--color-primary);
-        outline-offset: 2px;
-      }
     }
 
     .network-test-button + .network-panel-close {
@@ -761,7 +783,8 @@ const isCurrentRoute = (path: string): boolean => {
       }
 
       strong {
-        flex: 0 0 auto;
+        max-width: 60%;
+        overflow-wrap: anywhere;
         text-align: right;
         font-variant-numeric: tabular-nums;
       }

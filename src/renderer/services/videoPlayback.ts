@@ -1,7 +1,14 @@
 import { mvDetail, mvDetailInfo, mvUrl, videoDetail, videoDetailInfo, videoUrl } from '../api/mv'
 import type { VideoKind } from '../utils/videoCollection'
 
-export const loadVideoPlayback = async (id: string, kind: VideoKind) => {
+export type VideoSource = { src: string; type: string; size: number }
+
+export const loadVideoPlayback = async (
+  id: string,
+  kind: VideoKind,
+  preferred = 1080,
+  signal?: AbortSignal
+) => {
   const response = kind === 'mv' ? await mvDetail(Number(id)) : await videoDetail(id)
   if (response?.code !== 200 || !response.data) throw new Error('detailUnavailable')
   const detail = response.data
@@ -10,24 +17,48 @@ export const loadVideoPlayback = async (id: string, kind: VideoKind) => {
       ? (detail.brs || []).map((item: any) => Number(item.br))
       : (detail.resolutions || []).map((item: any) => Number(item.resolution))
   const qualities = [...new Set(resolutions.filter((value) => value > 0))].sort((a, b) => b - a)
-  const [info, ...responses] = await Promise.all([
-    kind === 'mv' ? mvDetailInfo(Number(id)) : videoDetailInfo(id),
-    ...(qualities.length ? qualities : [1080]).map((quality) =>
-      kind === 'mv' ? mvUrl({ id: Number(id), r: quality }) : videoUrl(id, quality)
+  signal?.throwIfAborted()
+  const info = (kind === 'mv' ? mvDetailInfo(Number(id)) : videoDetailInfo(id))
+    .then((result) =>
+      result?.code === 200
+        ? { liked: Boolean(result.liked), likedCount: Number(result.likedCount) || 0 }
+        : null
     )
-  ])
-  const sources = responses.flatMap((result) => {
+    .catch(() => null)
+  if (!qualities.length) qualities.push(1080)
+  const first = qualities.find((q) => q <= preferred) ?? qualities.at(-1)!
+  const resolveQuality = async (quality: number): Promise<VideoSource[]> => {
+    signal?.throwIfAborted()
+    const result = await (kind === 'mv'
+      ? mvUrl({ id: Number(id), r: quality }, signal)
+      : videoUrl(id, quality, signal))
     const urls = kind === 'mv' ? [result?.data] : result?.urls
-    if (result?.code !== 200 || !Array.isArray(urls)) return []
-    return urls
-      .filter((url: any) => typeof url?.url === 'string' && /^https?:\/\//i.test(url.url))
-      .map((url: any) => ({
-        src: url.url.replace(/^http:/, 'https:'),
+    if (result?.code !== 200 || !Array.isArray(urls)) throw new Error('sourceUnavailable')
+    const sources = urls
+      .filter((item) => typeof item?.url === 'string' && /^https?:\/\//i.test(item.url))
+      .map((item) => ({
+        src: item.url.replace(/^http:/, 'https:'),
         type: 'video/mp4',
-        size: Number(url.r) || 1080
+        size: Number(item.r) || quality
       }))
-  })
-  if (!sources.length) throw new Error('sourceUnavailable')
+    if (!sources.length) throw new Error('sourceUnavailable')
+    return sources
+  }
+
+  // Give the preferred quality a head start. A slow CDN or counter must not gate playback.
+  const primary = resolveQuality(first)
+  const startOthers = Promise.race([
+    primary.then(
+      () => {},
+      () => {}
+    ),
+    new Promise<void>((resolve) => setTimeout(resolve, 300))
+  ])
+  const jobs = [
+    primary,
+    ...qualities.filter((q) => q !== first).map((q) => startOthers.then(() => resolveQuality(q)))
+  ]
+  const sources = await Promise.any(jobs)
   return {
     data: {
       id,
@@ -42,11 +73,13 @@ export const loadVideoPlayback = async (id: string, kind: VideoKind) => {
           ? new Date(detail.publishTime).toLocaleDateString()
           : detail.publishTime || '',
       playCount: detail.playCount || detail.playTime || 0,
-      liked: Boolean(info?.liked),
-      likedCount: Number(info?.likedCount) || 0,
+      liked: false,
+      likedCount: 0,
       subed: Boolean(detail.subed),
       subCount: Number(detail.subCount || detail.subscribeCount) || 0
     },
-    sources
+    sources,
+    info,
+    qualities: jobs.map((job) => job.catch(() => []))
   }
 }

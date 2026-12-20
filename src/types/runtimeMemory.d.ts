@@ -7,6 +7,12 @@ export type RuntimeMemorySample = {
   mainPrivateMiB: number | null
   desktopLyricsCount: number
   desktopLyricsWorkingSetMiB: number | null
+  gpuWorkingSetMiB: number | null
+  otherWorkingSetMiB: number | null
   appWorkingSetMiB: number | null
   processCount: number
 }
+
+export type MemoryAction = 'start' | 'stop' | 'clear'
+export type MemoryRecording = { active: boolean; history: RuntimeMemorySample[] }
+export type RuntimeMemoryReport = RuntimeMemorySample & { recording?: MemoryRecording }

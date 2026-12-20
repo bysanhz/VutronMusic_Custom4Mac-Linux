@@ -87,7 +87,7 @@ if (!(window as any).mainApi)
     invoke: async (channel: string) => {
       if (channel === 'getCacheTracksInfo') return { length: 0, size: 0 }
       if (channel === 'msgRequestGetVersion') return '4.0.0-test'
-      if (channel === 'get-runtime-diagnostics')
+      if (channel === 'get-runtime-diagnostics' || channel === 'get-audio-diagnostics')
         return {
           audioRequests: [
             {

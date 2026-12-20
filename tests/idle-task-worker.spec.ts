@@ -110,7 +110,7 @@ test('real cache worker drains queued tasks and duplicate submissions before idl
   mkdirSync(resolve('tmp'), { recursive: true })
   const directory = mkdtempSync(resolve('tmp/cache-idle-'))
   const output = join(directory, 'worker.cjs')
-  const durationSeconds = process.env.VUTRON_CACHE_MEMORY_AUDIT === '1' ? 120 : 2
+  const durationSeconds = process.env.VUTRON_CACHE_MEMORY_AUDIT === '1' ? 240 : 2
   const workers: Worker[] = []
   const completed: number[] = []
   const outputPaths: string[] = []
@@ -131,6 +131,11 @@ test('real cache worker drains queued tasks and duplicate submissions before idl
             b.onLoad({ filter: /workerHttp\.ts$/ }, () => ({
               loader: 'js',
               contents: `
+          export async function downloadPublicFile(url, path) {
+            const audio = await downloadPublicBuffer(url);
+            await require('node:fs/promises').writeFile(path,audio.buffer,{flags:'wx'});
+            return {size:audio.buffer.length,contentType:audio.contentType,url};
+          }
           export async function downloadPublicBuffer(url) {
             await new Promise(r=>setTimeout(r,20));
             const wav=Buffer.alloc(44+44100*2*${durationSeconds});wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);
@@ -161,6 +166,11 @@ test('real cache worker drains queued tasks and duplicate submissions before idl
       },
       onMessage: (msg) => {
         if (msg.type === 'task-done') {
+          expect(msg.data.audioQuality).toMatchObject({
+            actual: 'lossless',
+            sampleRate: 44100,
+            bitDepth: 16
+          })
           completed.push(msg.data.id)
           outputPaths.push(msg.data.url)
         }
@@ -174,6 +184,7 @@ test('real cache worker drains queued tasks and duplicate submissions before idl
       track: {
         id,
         name: 'Fixture ' + id,
+        audioQuality: { actual: 'lossless' },
         ar: [{ name: 'Fixture' }],
         al: { name: 'Fixture' },
         dt: durationSeconds * 1000

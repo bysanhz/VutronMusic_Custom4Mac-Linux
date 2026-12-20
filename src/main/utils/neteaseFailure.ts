@@ -18,19 +18,18 @@ export const summarizeNeteaseFailure = (error: any): NeteaseFailureSummary => {
   const code =
     typeof rawCode === 'string' && /^E[A-Z0-9_]{2,40}$/.test(rawCode) ? rawCode : undefined
   const body = error?.response?.data ?? error?.body
-  const rawUpstreamCode = body?.code
-  const upstreamCode =
-    (typeof rawUpstreamCode === 'number' ||
-      (typeof rawUpstreamCode === 'string' && /^-?\d+$/.test(rawUpstreamCode))) &&
-    Number.isSafeInteger(Number(rawUpstreamCode))
-      ? Number(rawUpstreamCode)
-      : undefined
+  const rawUpstreamCode = [body?.msg?.code, body?.code].find(
+    (value) => typeof value === 'number' || (typeof value === 'string' && /^-?\d+$/.test(value))
+  )
+  const upstreamCode = Number.isSafeInteger(Number(rawUpstreamCode))
+    ? Number(rawUpstreamCode)
+    : undefined
   const reason =
     upstreamCode === -460
       ? 'risk-control'
-      : upstreamCode === 301
+      : upstreamCode === 301 || upstreamCode === 401
         ? 'login-required'
-        : status === 429
+        : status === 429 || upstreamCode === 429
           ? 'rate-limited'
           : undefined
 

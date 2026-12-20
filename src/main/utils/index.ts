@@ -6,7 +6,8 @@ import {
   audioFailureCode,
   type AudioRequestDiagnostic
 } from './audioDiagnostics'
-import { net } from 'electron'
+import { app, net } from 'electron'
+import { cacheByteLimit, isManagedCacheTrack } from './managedAudioCache'
 import fs from 'fs'
 import path from 'path'
 import jschardet from 'jschardet'
@@ -24,7 +25,14 @@ import { Worker } from 'worker_threads'
 import { TrackInfoOrder, lyricLine } from '@/types/music'
 import { shouldStopNeteaseQualityFallback, summarizeNeteaseFailure } from './neteaseFailure'
 import { resolveTrackAsset } from './trackAssetResolver'
-import { audioLevel, audioQualityFromResponse } from '../../shared/playbackInfo'
+import {
+  AUDIO_LEVELS,
+  automaticAudioLevel,
+  type AudioLevel,
+  type AudioQuality,
+  audioLevel,
+  audioQualityFromResponse
+} from '../../shared/playbackInfo'
 import { classifyPlaybackFailure } from '../../shared/playbackRecovery'
 
 export const isFileExist = (file: string) => {
@@ -584,31 +592,10 @@ const isTrackPlayable = (track: any) => {
   return result
 }
 
-type NetEaseSoundQuality =
-  | 'standard'
-  | 'higher'
-  | 'exhigh'
-  | 'lossless'
-  | 'hires'
-  | 'jyeffect'
-  | 'sky'
-  | 'vivid'
-  | 'jymaster'
+const NETEASE_QUALITY_ORDER = [...AUDIO_LEVELS].reverse()
 
-const NETEASE_QUALITY_ORDER: NetEaseSoundQuality[] = [
-  'jymaster',
-  'vivid',
-  'sky',
-  'jyeffect',
-  'hires',
-  'lossless',
-  'exhigh',
-  'higher',
-  'standard'
-]
-
-const normalizeNeteaseQuality = (quality: unknown): NetEaseSoundQuality => {
-  const legacyQualityMap = new Map<unknown, NetEaseSoundQuality>([
+const normalizeNeteaseQuality = (quality: unknown): AudioLevel => {
+  const legacyQualityMap = new Map<unknown, AudioLevel>([
     [128000, 'standard'],
     [192000, 'higher'],
     [320000, 'exhigh'],
@@ -616,8 +603,8 @@ const normalizeNeteaseQuality = (quality: unknown): NetEaseSoundQuality => {
     [999000, 'hires']
   ])
   if (legacyQualityMap.has(quality)) return legacyQualityMap.get(quality)!
-  if (NETEASE_QUALITY_ORDER.includes(quality as NetEaseSoundQuality)) {
-    return quality as NetEaseSoundQuality
+  if (NETEASE_QUALITY_ORDER.includes(quality as AudioLevel)) {
+    return quality as AudioLevel
   }
   return 'exhigh'
 }
@@ -632,6 +619,7 @@ const getAudioSourceFromNetease = async (
   const startIndex = NETEASE_QUALITY_ORDER.indexOf(requestedLevel)
   const fallbackLevels = NETEASE_QUALITY_ORDER.slice(Math.max(0, startIndex))
 
+  let fallback: AudioQuality['fallback']
   for (const level of fallbackLevels) {
     signal?.throwIfAborted()
     diagnostic.apiAttempts = (diagnostic.apiAttempts || 0) + 1
@@ -645,7 +633,19 @@ const getAudioSourceFromNetease = async (
       const item = result?.data?.[0]
       diagnostic.level = level
       diagnostic.actualLevel = audioLevel(item?.level)
-      diagnostic.status = Number(item?.code || result?.code) || 0
+      diagnostic.status = undefined
+      diagnostic.upstreamCode = Number(item?.code ?? result?.code) || undefined
+      const refusal = summarizeNeteaseFailure({ body: { code: diagnostic.upstreamCode } })
+      if (refusal.reason || [401, 403, 429].includes(diagnostic.upstreamCode || 0)) {
+        diagnostic.failure =
+          refusal.reason ||
+          (diagnostic.upstreamCode === 429
+            ? 'rate-limited'
+            : diagnostic.upstreamCode === 401
+              ? 'login-required'
+              : 'permission')
+        break
+      }
       diagnostic.available = Boolean(item?.url)
       diagnostic.restricted = Boolean(item?.freeTrialInfo)
       const br = item?.br || 128000
@@ -653,6 +653,7 @@ const getAudioSourceFromNetease = async (
       const peak = item?.peak || 1
       if (!item?.url || item.freeTrialInfo !== null) {
         diagnostic.failure = item?.freeTrialInfo ? 'permission' : 'unavailable'
+        fallback ??= diagnostic.failure
         continue
       }
       diagnostic.failure = undefined
@@ -664,13 +665,22 @@ const getAudioSourceFromNetease = async (
         gain,
         peak,
         level: item.level,
-        audioQuality: audioQualityFromResponse(requestedLevel, item)
+        audioQuality: {
+          ...audioQualityFromResponse(requestedLevel, item),
+          fallback:
+            fallback ??
+            (diagnostic.actualLevel && diagnostic.actualLevel !== requestedLevel
+              ? 'returned'
+              : undefined)
+        }
       }
     } catch (error) {
       signal?.throwIfAborted()
       diagnostic.error = audioFailureCode(error)
       const failure = summarizeNeteaseFailure(error)
+      diagnostic.status = failure.status
       diagnostic.upstreamCode = failure.upstreamCode
+      fallback ??= 'unavailable'
       diagnostic.failure = classifyPlaybackFailure(error)
       if (shouldStopNeteaseQualityFallback(failure)) {
         log.warn(`[NetEase] ${level} 音源请求失败，停止音质降级并尝试备用音源`, failure)
@@ -689,9 +699,18 @@ const getAudioSourceFromNetease = async (
 
 const recentAudioUrlHashes = new Map<string, string>()
 
-export const getAudioSource = async (track: any, excludedSource = '', signal?: AbortSignal) => {
+export const getAudioSource = async (
+  track: any,
+  excludedSource = '',
+  signal?: AbortSignal,
+  preference: unknown = store.get('settings.musicQuality'),
+  ceiling?: unknown
+) => {
   signal?.throwIfAborted()
-  const requestedLevel = normalizeNeteaseQuality(store.get('settings.musicQuality'))
+  const requestedLevel =
+    preference === 'auto'
+      ? automaticAudioLevel(ceiling, track.privilege)
+      : normalizeNeteaseQuality(preference)
   const startedAt = Date.now()
   const diagnostic = beginAudioDiagnostic({
     kind: 'source',
@@ -734,6 +753,7 @@ export const getAudioSource = async (track: any, excludedSource = '', signal?: A
   trackInfo.audioQuality ||= {
     requested: requestedLevel
   }
+  if (preference === 'auto') trackInfo.audioQuality.automatic = true
   diagnostic.source = source
   diagnostic.available = Boolean(trackInfo.url)
   diagnostic.phase = trackInfo.url ? 'resolved' : 'unavailable'
@@ -798,58 +818,33 @@ export const getAudioSourceFromUnblock = async (track: any, excludedSource = '')
 export const deleteExcessCache = async (deleteAll = false): Promise<boolean> => {
   const tracks = Cache.get(CacheAPIs.LocalMusic, { sql: "type = 'online'" })
 
-  if (deleteAll) {
+  const directory =
+    (store.get('settings.autoCacheTrack.path') as string) ||
+    path.join(app.getPath('userData'), 'audioCache')
+  const limit = deleteAll ? 0 : cacheByteLimit(store.get('settings.autoCacheTrack.sizeLimit'))
+  if (!Number.isFinite(limit)) return true
+  const managed = tracks.songs.filter((item: any) => isManagedCacheTrack(item, directory))
+  let remaining = managed.reduce((total: number, song: any) => total + (Number(song.size) || 0), 0)
+  if (!deleteAll && remaining <= limit) return true
+  if (!deleteAll) managed.sort((a: any, b: any) => a.insertTime - b.insertTime)
+
+  let success = true
+  for (const song of managed) {
+    if (!deleteAll && remaining <= limit) break
     try {
-      const ids = tracks.songs.map((s: any) => {
-        fs.promises.rm(s.url, { force: true })
-        return s.id
-      })
-      if (ids.length > 0) db.deleteMany(Tables.Track, ids)
-      return true
-    } catch (error) {
-      log.error('清理全量缓存失败:', error)
-      return false
-    }
-  }
-
-  const sizeLimit = store.get('settings.autoCacheTrack.sizeLimit') as boolean | number
-  if (sizeLimit === false) return true
-
-  const songs = [...tracks.songs].sort((a: any, b: any) => a.insertTime - b.insertTime)
-
-  let currentTotalSize = songs.reduce((acc: number, cur: any) => acc + Number(cur.size), 0)
-  const limitInBytes = (sizeLimit as number) * 1024 * 1024
-
-  try {
-    const deletedIds: number[] = []
-
-    while (currentTotalSize > limitInBytes && songs.length > 0) {
-      const target = songs.shift()
-      if (!target) break
-
-      try {
-        await fs.promises.unlink(target.url)
-        deletedIds.push(target.id)
-        currentTotalSize -= Number(target.size)
-      } catch (fileError: any) {
-        if (fileError.code === 'ENOENT') {
-          deletedIds.push(target.id)
-        } else {
-          log.error(`文件删除失败: ${target.url}`, fileError)
-        }
+      await fs.promises.rm(song.url, { force: true })
+      // A refresh can finish during unlink. Never delete its new row by the old song ID.
+      const current = Cache.get(CacheAPIs.Track, { ids: String(song.id) })?.songs?.[0]
+      if (current?.url === song.url && isManagedCacheTrack(current, directory)) {
+        db.delete(Tables.Track, song.id)
       }
+      remaining -= Number(song.size) || 0
+    } catch (error) {
+      success = false
+      log.error('删除歌曲缓存失败', song.id, error)
     }
-
-    if (deletedIds.length > 0) {
-      db.deleteMany(Tables.Track, deletedIds)
-      log.info(`自动清理完成，共删除 ${deletedIds.length} 首缓存歌曲`)
-    }
-
-    return true
-  } catch (error) {
-    log.error('循环清理超额缓存失败:', error)
-    return false
   }
+  return success
 }
 
 export const formatTime = (time: number, rate: number = 1000) => {

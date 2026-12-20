@@ -15,6 +15,8 @@ test('memory units and process roles stay separate, including zero and exited ly
     mainPrivateMiB: null,
     desktopLyricsCount: 1,
     desktopLyricsWorkingSetMiB: 0,
+    gpuWorkingSetMiB: null,
+    otherWorkingSetMiB: 1,
     appWorkingSetMiB: 3,
     processCount: 3
   })
@@ -39,6 +41,21 @@ test('unavailable or invalid process measurements are never silently summed as z
     expect(sample.appWorkingSetMiB).toBeNull()
   }
   expect(summarizeRuntimeMemory([], 1, new Set(), 'darwin').appWorkingSetMiB).toBeNull()
+})
+
+test('GPU, lyrics, renderer and other memory partition the total', () => {
+  const items = ['GPU', 'Tab', 'Tab', 'Utility'].map((type, pid) => ({
+    pid,
+    type,
+    memory: { workingSetSize: (pid + 1) * 1024 }
+  }))
+  expect(summarizeRuntimeMemory(items, 1, new Set([2]), 'darwin')).toMatchObject({
+    gpuWorkingSetMiB: 1,
+    mainWorkingSetMiB: 2,
+    desktopLyricsWorkingSetMiB: 3,
+    otherWorkingSetMiB: 4,
+    appWorkingSetMiB: 10
+  })
 })
 
 test('Windows private bytes have their own units and cannot be confused with RSS or other platforms', () => {

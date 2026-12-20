@@ -103,7 +103,8 @@ test('embedded API applies the policy to its real transport, rechecks interfaces
         if(fail)throw Object.assign(Error('connect ETIMEDOUT'),{code:'ETIMEDOUT'});
         return {config,status:200,statusText:'OK',headers:{},data:{code:200,data:{}}};
       };
-      const remove=require(${JSON.stringify(policy)}).installNeteaseNetworkFamily(axios);
+      const {withNeteaseTimeout,installNeteaseNetworkFamily}=require(${JSON.stringify(policy)});
+      const remove=installNeteaseNetworkFamily(axios);
       const api=require('@neteasecloudmusicapienhanced/api');
       (async()=>{
         for(const name of ['listen_data_realtime_report','listen_data_today_song','listen_data_total']){
@@ -132,7 +133,10 @@ test('embedded API applies the policy to its real transport, rechecks interfaces
         }finally{await new Promise(resolve=>server.close(resolve))}
         interfaces={eth:[ipv6]};
         await api.listen_data_total({cookie:{}});assert.equal(seen.at(-1).family,6);
-        await api.listen_data_total({cookie:{},timeout:5000});assert.equal(seen.at(-1).timeout,5000);
+        const params={cookie:{},timeout:5000};
+        await withNeteaseTimeout(params.timeout,()=>api.listen_data_total(params));
+        assert.equal(seen.at(-1).timeout,5000);
+        await api.listen_data_total({cookie:{}});assert.equal(seen.at(-1).timeout,15000);
         fail=true;const before=seen.length;
         await assert.rejects(api.listen_data_total({cookie:{}}),e=>e.status===502&&e.body.msg.includes('ETIMEDOUT'));
         assert.equal(seen.length,before+1); // No automatic retries or fabricated success.

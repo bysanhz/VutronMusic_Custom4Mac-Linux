@@ -73,23 +73,27 @@
         <p v-if="message" class="collection-message" role="status">{{ message }}</p>
       </div>
       <p v-if="!managing && message" class="collection-message" role="status">{{ message }}</p>
-      <p v-if="!filtered.length" class="empty">{{
+      <p v-if="refreshing" class="collection-message" role="status">{{
+        t('library.videos.loading')
+      }}</p>
+      <p v-if="!filtered.length && !refreshing" class="empty">{{
         t(query ? 'library.videos.noMatches' : 'library.videos.empty')
       }}</p>
-      <MvRow
-        v-else
-        :mvs="filtered"
-        :is-end="true"
-        :column-number="4"
-        :item-size="220"
-        :gap="20"
-        :padding-bottom="96"
-        :enable-virtual-scroll="false"
-        :show-type="true"
-        :selectable="managing"
-        :selected-keys="selectedKeys"
-        @toggle-select="toggleSelection"
-      />
+      <div v-else ref="grid" class="saved-video-grid" :style="spacer">
+        <MvRow
+          :mvs="visibleVideos"
+          :is-end="true"
+          :column-number="4"
+          :item-size="220"
+          :gap="20"
+          :padding-bottom="96"
+          :enable-virtual-scroll="false"
+          :show-type="true"
+          :selectable="managing"
+          :selected-keys="selectedKeys"
+          @toggle-select="toggleSelection"
+        />
+      </div>
       <BaseModal
         :show="confirmationOpen"
         :close-fn="closeConfirmation"
@@ -165,10 +169,78 @@ const message = ref('')
 const items = computed(() => liked.value.mvs)
 const filtered = computed(() => {
   const keyword = query.value.trim().toLocaleLowerCase()
+  if (!keyword) return items.value
   return items.value.filter((item) => videoSearchText(item).includes(keyword))
 })
 
+// Virtualize against the outer page scroller, keeping search and selection on the whole list.
+const grid = ref<HTMLElement>()
+const rowHeight = ref(200)
+const firstRow = ref(0)
+const rows = ref(12)
+const windowed = computed(() => filtered.value.length > 80)
+const visibleVideos = computed(() =>
+  windowed.value
+    ? filtered.value.slice(firstRow.value * 4, (firstRow.value + rows.value) * 4)
+    : filtered.value
+)
+const spacer = computed(() =>
+  windowed.value
+    ? {
+        paddingTop: firstRow.value * rowHeight.value + 'px',
+        paddingBottom:
+          Math.max(0, Math.ceil(filtered.value.length / 4) - firstRow.value - rows.value) *
+            rowHeight.value +
+          'px',
+        '--video-row-height': rowHeight.value + 'px'
+      }
+    : {}
+)
+const measureWindow = () => {
+  const root = main.value
+  if (!root || !grid.value || !windowed.value) return
+  const height = Math.ceil((((grid.value.clientWidth - 60) / 4) * 9) / 16) + 66
+  rowHeight.value = Math.max(height, 100)
+  rows.value = Math.ceil(root.clientHeight / rowHeight.value) + 7
+  const y = root.getBoundingClientRect().top - grid.value.getBoundingClientRect().top
+  firstRow.value = Math.max(
+    0,
+    Math.min(Math.ceil(filtered.value.length / 4) - rows.value, Math.floor(y / rowHeight.value) - 3)
+  )
+}
+let observer: ResizeObserver | undefined
+let frame = 0
+const scheduleWindow = () => {
+  if (frame || !windowed.value) return
+  frame = requestAnimationFrame(() => {
+    frame = 0
+    measureWindow()
+  })
+}
+watch(
+  [main, grid, filtered],
+  ([root, element], _, cleanup) => {
+    if (!element || !root || !windowed.value) return
+    measureWindow()
+    observer = new ResizeObserver(scheduleWindow)
+    observer.observe(element)
+    observer.observe(root)
+    root.addEventListener('scroll', scheduleWindow, { passive: true })
+    cleanup(() => {
+      observer?.disconnect()
+      root.removeEventListener('scroll', scheduleWindow)
+      cancelAnimationFrame(frame)
+      frame = 0
+    })
+  },
+  { flush: 'post' }
+)
 let resizeObserver: ResizeObserver | undefined
+let restoreTimer: number | undefined
+const finishAfterLayout = () => {
+  window.clearTimeout(restoreTimer)
+  restoreTimer = window.setTimeout(stopRestoring, 500)
+}
 let discoverySettled = false
 let observedScroller: HTMLElement | undefined
 const findCard = (key: string) =>
@@ -176,6 +248,7 @@ const findCard = (key: string) =>
 
 const stopRestoring = () => {
   pendingPosition = undefined
+  window.clearTimeout(restoreTimer)
   resizeObserver?.disconnect()
   observedScroller?.removeEventListener('wheel', stopRestoring)
   observedScroller?.removeEventListener('touchstart', stopRestoring)
@@ -189,6 +262,24 @@ const restorePosition = () => {
     stopRestoring()
     return
   }
+  if (!discovering.value && windowed.value && grid.value && position.cardTop !== undefined) {
+    const index = filtered.value.findIndex((item) => videoIdentity(item).key === position.cardKey)
+    if (index >= 0) {
+      measureWindow()
+      const top =
+        scroller.scrollTop +
+        grid.value.getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top +
+        Math.floor(index / 4) * rowHeight.value -
+        position.cardTop
+      finishAfterLayout()
+      void nextTick(() => {
+        scroller.scrollTo({ top, behavior: 'instant' })
+        measureWindow()
+      })
+      return
+    }
+  }
   const card = findCard(position.cardKey)
   if (!card && (discovering.value ? !discoverySettled : !filtered.value.length)) return
 
@@ -199,7 +290,7 @@ const restorePosition = () => {
         scroller.getBoundingClientRect().top -
         position.cardTop
       : position.scrollTop
-  stopRestoring()
+  finishAfterLayout()
   scroller.scrollTo({ top, behavior: 'instant' })
 }
 
@@ -229,6 +320,7 @@ onMounted(() => {
   if (!pendingPosition || !libraryElement.value || !main.value) return
   resizeObserver = new ResizeObserver(restorePosition)
   resizeObserver.observe(libraryElement.value)
+  if (libraryElement.value.parentElement) resizeObserver.observe(libraryElement.value.parentElement)
   observedScroller = main.value
   observedScroller.addEventListener('wheel', stopRestoring, { passive: true })
   observedScroller.addEventListener('touchstart', stopRestoring, { passive: true })
@@ -324,6 +416,12 @@ watch(
 </script>
 
 <style scoped lang="scss">
+@use '../assets/css/compact-controls' as controls;
+.saved-video-grid {
+  :deep(.infinite-list-item-container) {
+    height: var(--video-row-height, auto);
+  }
+}
 .video-source-tabs {
   display: inline-flex;
   align-items: center;
@@ -372,10 +470,11 @@ watch(
   flex-wrap: wrap;
 }
 .video-toolbar {
+  font-size: 13px;
   margin-bottom: 18px;
 }
 .video-toolbar input {
-  min-width: 0;
+  min-width: min(12em, 100%);
   flex: 1;
   max-width: 340px;
   padding: 9px 12px;
@@ -386,25 +485,7 @@ watch(
   font: inherit;
 }
 button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 8px 12px;
-  border-radius: 9px;
-  background: var(--color-secondary-bg);
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-button:hover,
-button.active {
-  background: color-mix(in srgb, var(--color-primary) 12%, transparent);
-  color: var(--color-primary);
-}
-button:disabled {
-  opacity: 0.45;
-  cursor: default;
+  @include controls.button;
 }
 button .svg-icon {
   width: 18px;

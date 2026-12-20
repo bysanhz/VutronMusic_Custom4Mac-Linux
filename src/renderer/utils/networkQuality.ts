@@ -1,6 +1,17 @@
 export const NETEASE_REQUEST_METRIC_EVENT = 'vutronmusic-netease-request-metric'
 
-export type NeteaseRequestMetric = { elapsedMs: number; ok: boolean }
+export type RequestIssue = 'risk' | 'login' | 'limited' | 'denied'
+export type NeteaseRequestMetric = { elapsedMs: number; ok: boolean; issue?: RequestIssue }
+
+export const requestIssue = (status: number, data: unknown): RequestIssue | undefined => {
+  const body = data as { code?: unknown; msg?: { code?: unknown } } | null
+  const nested = body?.msg?.code
+  const code = Number(/^-?\d+$/.test(String(nested)) ? nested : body?.code)
+  if (code === -460) return 'risk'
+  if (code === 301 || code === 401 || status === 401) return 'login'
+  if (code === 429 || status === 429) return 'limited'
+  if (status === 403 || (status < 500 && (code < 0 || (code >= 400 && code < 500)))) return 'denied'
+}
 export type NetworkQualitySample = NeteaseRequestMetric & { at: number }
 export type NetworkQualityTier = 'unknown' | 'excellent' | 'good' | 'fair' | 'poor'
 
@@ -47,13 +58,12 @@ export const summarizeNetworkQuality = (samples: NetworkQualitySample[], now: nu
     : null
 
   let tier: NetworkQualityTier = 'unknown'
-  if (recent.length) {
+  if (recent.length >= 3) {
     if (
       (failedCount >= 2 && failedCount / recent.length >= 0.3) ||
       (medianMs !== null && medianMs > 1_500)
     )
       tier = 'poor'
-    else if (recent.length < 3) tier = 'unknown'
     else if (failedCount > 0 || medianMs === null || medianMs > 700) tier = 'fair'
     else if (medianMs > 250) tier = 'good'
     else tier = 'excellent'

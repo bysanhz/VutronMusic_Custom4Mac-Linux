@@ -10,7 +10,10 @@ import fs from 'fs'
 import path from 'path'
 import { db, Tables } from './db'
 import { CacheAPIs } from './utils/CacheApis'
-import { deleteExcessCache, createWorker, getTrackDetail } from './utils'
+import { randomUUID } from 'node:crypto'
+import { cachedAudioQuality } from './utils/cachedAudioIdentity'
+import { cacheByteLimit, isManagedCacheTrack } from './utils/managedAudioCache'
+import { deleteExcessCache, createWorker, getTrackDetail, getAudioSource } from './utils'
 import cache from './cache'
 import { registerGlobalShortcuts } from './globalShortcut'
 import { createMenu } from './menu'
@@ -42,26 +45,119 @@ const ensureCoverWorker = () => {
   return worker
 }
 
+const cacheDirectory = () =>
+  (store.get('settings.autoCacheTrack.path') as string) ||
+  path.join(app.getPath('userData'), 'audioCache')
+const cacheEntry = (id: number) =>
+  Number.isSafeInteger(id) ? cache.get(CacheAPIs.Track, { ids: String(id) })?.songs?.[0] : undefined
+const cacheJobs = new Map<number, { taskId: string; finish: (ok: boolean) => void }>()
+const cacheInfo = () => {
+  const tracks = cache.get(CacheAPIs.LocalMusic, { sql: "type = 'online'" }).songs
+  return {
+    length: tracks.length,
+    size: tracks.reduce((n: number, item: Track) => n + Number(item.size || 0), 0)
+  }
+}
+const notifyCache = (win: BrowserWindow) => {
+  if (!win.isDestroyed()) win.webContents.send('receiveCacheInfo', cacheInfo())
+}
+
 const getCacheWorker = (win: BrowserWindow) => {
   if (!cacheWorker) {
     cacheWorker = new IdleTaskWorker({
       create: () => createWorker('cacheTrack'),
-      onError: (error) => log.warn('[Cache Worker] 任务线程错误:', error),
+      onError: () => {
+        for (const job of cacheJobs.values()) job.finish(false)
+        log.warn('[Cache Worker] 缓存线程已停止')
+      },
       onMessage: async (msg) => {
-        if (msg.type !== 'task-done') return
-        await cache.set(CacheAPIs.LocalMusic, { newTracks: [msg.data] })
-        await deleteExcessCache()
-        const tracks = cache.get(CacheAPIs.LocalMusic, { sql: "type = 'online'" })
-        const size = tracks.songs.reduce(
-          (total: number, track: any) => total + Number(track.size),
-          0
-        )
-        if (!win.isDestroyed())
-          win.webContents.send('receiveCacheInfo', { length: tracks.songs.length, size })
+        if (!['task-done', 'task-error'].includes(msg.type)) return
+        const id = msg.data.id ?? msg.data.trackId
+        const job = cacheJobs.get(id)
+        const latest = job && job.taskId === msg.taskId
+        const directory = cacheDirectory()
+        const previous = cacheEntry(id)
+        const limit = cacheByteLimit(store.get('settings.autoCacheTrack.sizeLimit'))
+        if (
+          msg.type === 'task-error' ||
+          !latest ||
+          previous?.type === 'local' ||
+          msg.data.size > limit ||
+          !isManagedCacheTrack(msg.data, directory)
+        ) {
+          if (latest) job.finish(false)
+          if (msg.type === 'task-done' && isManagedCacheTrack(msg.data, directory))
+            await fs.promises.rm(msg.data.url, { force: true }).catch(() => {})
+          return
+        }
+        try {
+          await cache.set(CacheAPIs.LocalMusic, { newTracks: [msg.data] })
+          if (previous?.url !== msg.data.url && isManagedCacheTrack(previous, directory))
+            await fs.promises.rm(previous.url, { force: true }).catch(() => {})
+          await deleteExcessCache()
+          job.finish(cacheEntry(id)?.url === msg.data.url)
+          notifyCache(win)
+        } catch {
+          if (cacheEntry(id)?.url !== msg.data.url) {
+            await fs.promises.rm(msg.data.url, { force: true }).catch(() => {})
+          }
+          job.finish(false)
+        }
       }
     })
   }
   return cacheWorker
+}
+
+// Reserve before lookup. Replacing a song or clearing the cache supersedes all older work.
+const queueCache = (
+  win: BrowserWindow,
+  id: number,
+  playback?: { url: string; source?: string; audioQuality?: Track['audioQuality'] },
+  ceiling?: unknown
+) => {
+  if (!Number.isSafeInteger(id) || id <= 0 || cacheEntry(id)?.type === 'local')
+    return Promise.resolve(false)
+  cacheJobs.get(id)?.finish(false)
+  const taskId = randomUUID()
+  return new Promise<boolean>((resolve) => {
+    const finish = (ok: boolean) => {
+      clearTimeout(timeout)
+      if (cacheJobs.get(id)?.taskId === taskId) cacheJobs.delete(id)
+      resolve(ok)
+    }
+    const timeout = setTimeout(() => finish(false), 180_000)
+    cacheJobs.set(id, { taskId, finish })
+    const start = async () => {
+      const res = await getTrackDetail(String(id))
+      const track = res?.songs?.[0]
+      if (!track || track.id !== id || cacheJobs.get(id)?.taskId !== taskId) return finish(false)
+      track.privilege ??= res.privileges?.[0]
+      const info = playback ?? (await getAudioSource(track, '', undefined, undefined, ceiling))
+      if (
+        !info.url ||
+        cacheJobs.get(id)?.taskId !== taskId ||
+        (playback && !store.get('settings.autoCacheTrack.enable'))
+      )
+        return finish(false)
+      track.source =
+        typeof info.source === 'string' && /^[a-z][a-z0-9_-]{0,30}$/i.test(info.source)
+          ? info.source
+          : 'unknown'
+      track.audioQuality = cachedAudioQuality(info.audioQuality, {})
+      const audioCachePath = cacheDirectory()
+      await fs.promises.mkdir(audioCachePath, { recursive: true })
+      if (cacheJobs.get(id)?.taskId === taskId)
+        getCacheWorker(win).postMessage({
+          type: 'task',
+          taskId,
+          track,
+          url: info.url,
+          audioCachePath
+        })
+    }
+    void start().catch(() => finish(false))
+  })
 }
 
 /*
@@ -804,39 +900,33 @@ async function initOtherIpcMain(win: BrowserWindow): Promise<void> {
   })
 
   ipcMain.handle('clearCacheTracks', async (event, clearAll: boolean) => {
+    if (clearAll) for (const job of cacheJobs.values()) job.finish(false)
     const result = await deleteExcessCache(clearAll)
+    notifyCache(win)
     return result
   })
 
-  ipcMain.handle('getCacheTracksInfo', () => {
-    const tracks = cache.get(CacheAPIs.LocalMusic, { sql: "type = 'online'" })
-    const size = tracks.songs
-      .map((track: any) => track.size)
-      .reduce((acc: string, cur: string) => Number(acc) + Number(cur), 0)
-    return { length: tracks.songs.length, size }
+  ipcMain.handle('getCacheTracksInfo', cacheInfo)
+  ipcMain.handle('list-cache-tracks', () => {
+    const songs = cache.get(CacheAPIs.LocalMusic, { sql: "type = 'online'" }).songs
+    const directory = cacheDirectory()
+    return songs
+      .filter((track: Track) => track.cache)
+      .map((track: Track) => ({
+        id: track.id,
+        name: track.name,
+        size: track.size,
+        source: track.source,
+        audioQuality: cachedAudioQuality(track.audioQuality, {}),
+        managed: isManagedCacheTrack(track, directory)
+      }))
   })
-
-  /**
-   * 歌曲id，用来获取track信息，url 是歌曲链接，可能是官方链接也可能是解灰链接，
-   * 用来获取歌曲音频流
-   */
-  ipcMain.on('cacheATrack', async (event, da: { id: number; url: string; source?: string }) => {
-    if (!store.get('settings.autoCacheTrack.enable')) return
-    const res = await getTrackDetail(da.id.toString())
-    if (!res || !res.songs?.length) {
-      log.error('Get track failed, id = ', da.id)
-      return
-    }
-    const track = res.songs[0]
-    track.source = typeof da.source === 'string' ? da.source.slice(0, 32) : 'unknown'
-    const audioCachePath =
-      (store.get('settings.autoCacheTrack.path') as string) ||
-      path.join(app.getPath('userData'), 'audioCache')
-    if (!fs.existsSync(audioCachePath)) {
-      fs.mkdirSync(audioCachePath)
-    }
-    if (!store.get('settings.autoCacheTrack.enable')) return
-    getCacheWorker(win).postMessage({ type: 'task', track, url: da.url, audioCachePath })
+  ipcMain.handle('refresh-cache-track', (_event, id: number, ceiling?: unknown) => {
+    if (!isManagedCacheTrack(cacheEntry(id), cacheDirectory())) return false
+    return queueCache(win, id, undefined, ceiling)
+  })
+  ipcMain.on('cacheATrack', (_event, data) => {
+    if (store.get('settings.autoCacheTrack.enable')) void queueCache(win, data.id, data)
   })
 
   ipcMain.handle('accurateMatch', (event, track, id) => {
@@ -855,9 +945,15 @@ async function initOtherIpcMain(win: BrowserWindow): Promise<void> {
     return result
   })
 
-  ipcMain.handle('deleteACacheTrack', (event, trackId: number) => {
+  ipcMain.handle('deleteACacheTrack', async (_event, id: number) => {
+    const track = cacheEntry(id)
+    if (!isManagedCacheTrack(track, cacheDirectory())) return false
+    cacheJobs.get(id)?.finish(false)
     try {
-      db.delete(Tables.Track, trackId)
+      await fs.promises.rm(track.url, { force: true })
+      if (cacheEntry(id)?.url !== track.url) return false
+      db.delete(Tables.Track, id)
+      notifyCache(win)
       return true
     } catch {
       return false

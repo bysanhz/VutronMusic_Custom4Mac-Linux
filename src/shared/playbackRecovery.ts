@@ -17,11 +17,12 @@ export type PlaybackRecovery = {
 
 export const classifyPlaybackFailure = (error: any): PlaybackFailure => {
   const status = Number(error?.response?.status ?? error?.status)
-  const code = Number(error?.response?.data?.code ?? error?.body?.code)
+  const body = error?.response?.data ?? error?.body
+  const code = Number(body?.msg?.code ?? body?.code)
   if (code === -460) return 'risk-control'
-  if (status === 401 || code === 301) return 'login-required'
+  if (status === 401 || code === 401 || code === 301) return 'login-required'
   if (status === 403) return 'permission'
-  if (status === 429) return 'rate-limited'
+  if (status === 429 || code === 429) return 'rate-limited'
   if (status === 404) return 'missing'
   if (['ECONNABORTED', 'ETIMEDOUT', 'TimeoutError'].includes(error?.code || error?.name))
     return 'timeout'

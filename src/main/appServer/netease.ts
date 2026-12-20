@@ -12,7 +12,7 @@ import { summarizeNeteaseFailure } from '../utils/neteaseFailure'
 import { getDevSystemProxy, withDevSystemProxy } from './devSystemProxy'
 import { prepareNeteaseRequestParams } from './neteaseRequestParams'
 import Constants from '../utils/Constants'
-import { installNeteaseNetworkFamily } from './neteaseNetworkFamily'
+import { installNeteaseNetworkFamily, withNeteaseTimeout } from './neteaseNetworkFamily'
 
 const configureSystemTrustedCAs = () => {
   const getCACertificates = (tls as any).getCACertificates as
@@ -101,7 +101,9 @@ async function netease(fastify: FastifyInstance) {
     ) => {
       try {
         const params = prepareNeteaseRequestParams(name, req.query, (req as any).cookies)
-        const result = await neteaseApi(withDevSystemProxy(params, devSystemProxy))
+        const result = await withNeteaseTimeout(params.timeout, () =>
+          neteaseApi(withDevSystemProxy(params, devSystemProxy))
+        )
         result.body = normalizeNeteaseAssetUrls(
           await handleNeteaseResult(name as CacheAPIs, result?.body)
         )
@@ -132,6 +134,20 @@ async function netease(fastify: FastifyInstance) {
         }
 
         const upstreamStatus = Number(error?.status)
+        const summary = summarizeNeteaseFailure(error)
+        if ([401, 403, 429].includes(upstreamStatus) || summary.reason) {
+          const status =
+            summary.reason === 'risk-control'
+              ? 400
+              : summary.reason === 'login-required'
+                ? 401
+                : summary.reason === 'rate-limited'
+                  ? 429
+                  : upstreamStatus
+          return reply
+            .status(status)
+            .send({ code: summary.upstreamCode ?? status, retryable: false })
+        }
         if (upstreamStatus >= 500 && upstreamStatus <= 599) {
           return reply.status(upstreamStatus).send({
             code: upstreamStatus,

@@ -260,6 +260,101 @@ test('playback details expose actual quality and source, explain substitutions a
   expect(errors).toEqual([])
 })
 
+test('quality changes preserve progress and pause state, failed sources never advance the queue', async () => {
+  await play([1, 2])
+  await expect.poll(playing).toBe(true)
+  await page.evaluate(async () => {
+    const p = (window as any).playbackProbe.player
+    p.seek = 5
+    await p.switchAudioQuality('lossless')
+  })
+  await expect.poll(playing).toBe(true)
+  expect(await page.evaluate(() => (window as any).playbackProbe.player.qualitySwitch)).toBe('idle')
+  expect(
+    await page.evaluate(() => (window as any).playbackProbe.audioElements.at(-1).currentTime)
+  ).toBeGreaterThanOrEqual(4.9)
+  await setMode(1, 'invalid-container')
+  await page.evaluate(() => (window as any).playbackProbe.player.switchAudioQuality('sky'))
+  expect(await page.evaluate(() => (window as any).playbackProbe.player.qualitySwitch)).toBe(
+    'failed'
+  )
+  expect(await trackId()).toBe(1)
+  expect(await playing()).toBe(true)
+  await setMode(1, '')
+  await page.evaluate(async () => {
+    const p = (window as any).playbackProbe.player
+    await p.playOrPause()
+    await p.switchAudioQuality('standard')
+  })
+  expect(await playing()).toBe(false)
+  expect(await trackId()).toBe(1)
+  expect(await page.evaluate(() => (window as any).playbackProbe.player.qualitySwitch)).toBe('idle')
+  expect(errors).toEqual([])
+})
+
+test('Chinese quality and cache panels show returned levels and keep the old row after a failed refresh', async ({}, testInfo) => {
+  await app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    win.setSize(1060, 880)
+    win.webContents.setZoomFactor(1)
+  })
+  await page.goto(page.url() + '?ui=1')
+  await page.waitForFunction(() => !!(window as any).playbackProbe)
+  await page.evaluate(async () => {
+    const p = (window as any).playbackProbe
+    p.language('zh')
+    p.settings.general.musicQuality = 'hires'
+    document.documentElement.dataset.accentTheme = 'rainbow'
+    const api = (window as any).mainApi
+    const invoke = api.invoke
+    const tracks = [
+      { id: 71, name: '海边日记', size: 28521267, audioQuality: { actual: 'lossless' } },
+      { id: 72, name: '林间片刻', size: 55469670, audioQuality: { actual: 'hires' } },
+      { id: 73, name: '雪夜来信', size: 8343254, audioQuality: { actual: 'exhigh' } }
+    ].map((row) => ({ ...row, managed: true, source: 'netease' }))
+    api.invoke = async (name: string, ...args: any[]) => {
+      if (name === 'list-cache-tracks') return tracks.slice()
+      if (name === 'getCacheTracksInfo')
+        return { length: tracks.length, size: tracks.reduce((n, t) => n + t.size, 0) }
+      if (name === 'refresh-cache-track') return false
+      if (name === 'deleteACacheTrack') {
+        tracks.splice(
+          tracks.findIndex((t) => t.id === args[0]),
+          1
+        )
+        return true
+      }
+      return invoke(name, ...args)
+    }
+    await p.navigate('/settings?section=library')
+  })
+  await play([1])
+  await expect.poll(playing).toBe(true)
+  const quality = page.locator('.playback-popover')
+  await page.locator('.quality-summary').click()
+  await expect(quality.locator('.actual-quality')).toHaveText('无损')
+  await page.mouse.move(0, 0)
+  await quality.screenshot({ path: testInfo.outputPath('quality-zh.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  const panel = page.locator('.cache-manager')
+  await panel.locator('summary').click()
+  await expect(panel.locator('article')).toHaveCount(3)
+  await page.mouse.move(0, 0)
+  await panel.screenshot({ path: testInfo.outputPath('cache-zh.png'), animations: 'disabled' })
+  await panel.getByRole('searchbox').fill('林间')
+  await expect(panel.locator('article')).toHaveCount(1)
+  await panel.getByRole('button', { name: '重新获取' }).click()
+  await expect(panel.locator('article')).toContainText('Hi-Res')
+  await expect(panel.getByRole('status')).toContainText('操作失败')
+  await panel.getByRole('button', { name: '删除' }).click()
+  await expect(panel.locator('article')).toHaveCount(1)
+  await panel.getByRole('button', { name: '确认删除' }).click()
+  await expect(panel.locator('article')).toHaveCount(0)
+  await panel.getByRole('searchbox').fill('')
+  await expect(panel.locator('article')).toHaveCount(2)
+  expect(errors).toEqual([])
+})
+
 test('reset requires confirmation and leaves an empty player ready for the next song', async () => {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1300, 920))
   await page.goto(page.url() + '?ui=1')
@@ -1445,6 +1540,36 @@ test('100 switches and 30 failures keep one context and release source, listener
   })
   await cdp.send('Runtime.releaseObject', { objectId: result.objectId })
   await cdp.detach()
+  expect(errors).toEqual([])
+})
+
+test('output selection recovers on rejection and tolerates closing during a change', async () => {
+  const result = await page.evaluate(async () => {
+    const p = (window as any).playbackProbe
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+    let rejectChange: (() => void) | undefined
+    Object.defineProperty(AudioContext.prototype, 'setSinkId', {
+      configurable: true,
+      value: (id: string) =>
+        id
+          ? new Promise((_resolve, reject) => {
+              rejectChange = () => reject(new Error('Output disconnected'))
+            })
+          : Promise.resolve()
+    })
+    p.player.outputDevice = 'missing'
+    await tick()
+    rejectChange!()
+    await tick()
+    const restored = p.player.outputDevice
+    p.player.outputDevice = 'unplugged'
+    await tick()
+    p.unmount()
+    rejectChange!()
+    await tick()
+    return restored
+  })
+  expect(result).toBe('')
   expect(errors).toEqual([])
 })
 

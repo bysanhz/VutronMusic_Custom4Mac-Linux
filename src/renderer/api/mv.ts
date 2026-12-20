@@ -43,9 +43,10 @@ export function mvDetailInfo(mvid: number) {
  * @param {number} params.id
  * @param {number=} params.r
  */
-export function mvUrl(params: { id: number; r?: number }) {
+export function mvUrl(params: { id: number; r?: number }, signal?: AbortSignal) {
   return request({
     url: '/mv/url',
+    signal,
     method: 'get',
     params
   })
@@ -95,8 +96,13 @@ export function videoDetail(id: string) {
   return request({ url: '/video/detail', method: 'get', params: { id, timestamp: Date.now() } })
 }
 
-export function videoUrl(id: string, res = 1080) {
-  return request({ url: '/video/url', method: 'get', params: { id, res, timestamp: Date.now() } })
+export function videoUrl(id: string, res = 1080, signal?: AbortSignal) {
+  return request({
+    url: '/video/url',
+    method: 'get',
+    signal,
+    params: { id, res, timestamp: Date.now() }
+  })
 }
 
 export function videoDetailInfo(vid: string) {

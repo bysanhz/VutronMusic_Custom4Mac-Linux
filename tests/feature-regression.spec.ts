@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { isPointInsideRectangle } from '../src/main/osdHitRegion'
+import { cacheByteLimit } from '../src/main/utils/managedAudioCache'
 import {
   shouldResetPlaybackPosition,
   type PlaybackStartReason
@@ -1626,7 +1627,9 @@ test.describe('desktop feature integration', () => {
       '<div class="left">{{ $t(\'settings.general.musicQuality.text\') }}</div>'
     )
     expect(zhLocale).toContain('"customLimit"')
-    expect(mainUtils).toContain('const limitInBytes = (sizeLimit as number) * 1024 * 1024')
+    expect(mainUtils).toContain("cacheByteLimit(store.get('settings.autoCacheTrack.sizeLimit'))")
+    expect(cacheByteLimit(10240)).toBe(10 * 1024 ** 3)
+    expect(cacheByteLimit(1536)).toBe(1.5 * 1024 ** 3)
   })
 
   test('spreads desktop lyric scale cards without overflowing their sections', () => {
@@ -1767,11 +1770,12 @@ test.describe('modern NetEase API integration', () => {
 
     expect(packageJson).toContain('"@neteasecloudmusicapienhanced/api": "4.40.1"')
     expect(mainUtils).toContain("url: '/song/url/v1'")
-    expect(mainUtils).toContain("'jymaster'")
-    expect(mainUtils).toContain("'vivid'")
-    expect(mainUtils).toContain("'sky'")
-    expect(settings).toContain("value: 'lossless'")
-    expect(settings).toContain("value: 'hires'")
+    const levels = readSource('src/shared/playbackInfo.ts')
+    for (const level of ['lossless', 'hires', 'jymaster', 'sky', 'vivid'])
+      expect(levels).toContain(`'${level}'`)
+    expect(mainUtils).toContain('[...AUDIO_LEVELS].reverse()')
+    expect(settings).toContain('AUDIO_LEVELS.map(')
+    expect(settings).toContain("value: 'auto'")
   })
 
   test('uses cloud search plus default and hot NetEase suggestions', () => {

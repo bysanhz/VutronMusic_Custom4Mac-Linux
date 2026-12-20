@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import { Agent as HttpsAgent } from 'node:https'
 import type { AxiosInstance, AxiosRequestConfig } from 'axios'
@@ -43,6 +44,19 @@ const apiHosts = new Set([
   'interface3.music.163.com'
 ])
 
+// The embedded API drops the timeout from its query options. Carry only the
+// deadline through this request's async context, never Axios global defaults.
+const timeouts = new AsyncLocalStorage<number>()
+export function withNeteaseTimeout<T>(timeout: unknown, run: () => T): T {
+  const milliseconds = Number(timeout)
+  return timeouts.run(
+    Number.isSafeInteger(milliseconds) && milliseconds > 0
+      ? Math.min(milliseconds, 15_000)
+      : 15_000,
+    run
+  )
+}
+
 /** Scope address-family selection to the embedded API's direct HTTPS requests. */
 export const installNeteaseNetworkFamily = (client: AxiosInstance): (() => void) => {
   const interceptor = client.interceptors.request.use((config) => {
@@ -70,7 +84,7 @@ export const installNeteaseNetworkFamily = (client: AxiosInstance): (() => void)
     else config.lookup = lookupIpv4First
     // The renderer gives up after 15s; keep the upstream request bounded too
     // instead of leaving an OS TCP connect alive after its caller has timed out.
-    if (!config.timeout) config.timeout = 15_000
+    if (!config.timeout) config.timeout = timeouts.getStore() ?? 15_000
     return config
   })
   return () => client.interceptors.request.eject(interceptor)

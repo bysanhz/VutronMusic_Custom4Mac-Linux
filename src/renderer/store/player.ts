@@ -82,6 +82,8 @@ import { createNeteasePauseUploadScheduler } from '../../shared/neteasePauseUplo
 import { createNeteaseDailyUploadScheduler } from '../../shared/neteaseDailyUpload'
 import { getMinimumNeteaseListenSeconds } from '../../shared/neteaseListenThreshold'
 import { createNeteasePlaybackClock } from '../utils/neteasePlaybackClock'
+import { membershipCeiling } from '../services/audioPreference'
+import { audioLevel, type AudioPreference } from '../../shared/playbackInfo'
 import { classifyPlaybackFailure, classifyRendererDelay, shouldRecoverPlayback, shouldRetryTrackLookup, type PlaybackRecovery } from '../../shared/playbackRecovery'
 
 interface biquadType {
@@ -153,6 +155,13 @@ export const usePlayerStore = defineStore(
 
     let lastUpdateTime = 0
     let trackLoadRevision = 0
+    let qualityController: AbortController | undefined
+    const qualitySwitch = ref<'idle' | 'loading' | 'failed'>('idle')
+    const cancelQualitySwitch = () => {
+      qualityController?.abort()
+      qualityController = undefined
+      qualitySwitch.value = 'idle'
+    }
     let trackLookupFailureRevision = -1
     let neteaseSessionListenedSeconds = 0
     let neteaseSessionCommittedSeconds = 0
@@ -395,6 +404,7 @@ export const usePlayerStore = defineStore(
       audio: null as HTMLAudioElement | null,
       audioContext: null as AudioContext | null,
       audioSource: null as MediaElementAudioSourceNode | null,
+      input: null as GainNode | null,
       soundtouch: null as null | AudioWorkletNode,
       biquads: new Map<string, BiquadFilterNode>(),
       dynamics: null as DynamicsCompressorNode | null,
@@ -891,6 +901,16 @@ export const usePlayerStore = defineStore(
       }
     }
 
+    const cacheOnlineTrack = (track: Track) => {
+      if (!track.url || !settingsStore.autoCacheTrack.enable) return
+      window.mainApi?.send('cacheATrack', {
+        id: track.id,
+        url: track.url,
+        source: track.source,
+        audioQuality: track.audioQuality ? { ...track.audioQuality } : undefined
+      })
+    }
+
     const searchMatchForLocal = async (track: Track, revision = trackLoadRevision) => {
       if (!isTrackLoadCurrent(revision, track)) return
 
@@ -929,7 +949,7 @@ export const usePlayerStore = defineStore(
         currentPlayingPath: track.filePath
       })
       if (track.type === 'online' && !track.cache && settingsStore.autoCacheTrack.enable) {
-        window.mainApi?.send('cacheATrack', { id: track.id, url: track.url, source: track.source })
+        cacheOnlineTrack(track)
       }
 
       await getCurrentTrackInfo(track, revision)
@@ -1092,6 +1112,7 @@ export const usePlayerStore = defineStore(
       rejectedSource = ''
     ) => {
       const revision = ++trackLoadRevision
+      cancelQualitySwitch()
       trackLookupController?.abort()
       const lookupController = new AbortController()
       trackLookupController = lookupController
@@ -1658,7 +1679,12 @@ export const usePlayerStore = defineStore(
       return true
     }
 
-    const getLocalMusic = async (id: number, rejectedSource = '', signal?: AbortSignal): Promise<Track | undefined> => {
+    const getLocalMusic = async (
+      id: number,
+      rejectedSource = '',
+      signal?: AbortSignal,
+      fresh?: AudioPreference
+    ): Promise<Track | undefined> => {
       signal?.throwIfAborted()
       let matchTrack = getALocalTrack({ id })
       if (matchTrack?.type === 'local') {
@@ -1673,12 +1699,25 @@ export const usePlayerStore = defineStore(
       if (matchTrack) return matchTrack
 
       if (window.env?.isElectron) {
+        const setting = fresh ?? settingsStore.general.musicQuality
+        const preference = setting === 'auto' ? 'auto' : audioLevel(setting)
+        const ceiling =
+          preference === 'auto'
+            ? await membershipCeiling(currentNeteaseAccountId(), signal)
+            : undefined
+        const qualityQuery =
+          (preference ? '&quality=' + preference : '') +
+          (ceiling ? '&ceiling=' + ceiling : '') +
+          (fresh ? '&fresh=1' : '')
         let lastError: unknown = null
         for (let attempt = 0; attempt < 2; attempt += 1) {
           try {
             const retry = rejectedSource ? `&rejectSource=${encodeURIComponent(rejectedSource)}` : ''
             signal?.throwIfAborted()
-            const response = await fetch(`atom://local-asset?type=track&id=${id}${retry}`, { signal })
+            const response = await fetch(
+              `atom://local-asset?type=track&id=${id}${retry}${qualityQuery}`,
+              { signal }
+            )
             if (response.status === 200) {
               return (await response.json()) as Track
             }
@@ -1728,6 +1767,133 @@ export const usePlayerStore = defineStore(
 
         resolve(remoteUrl)
       })
+    }
+
+    // Stage the replacement outside the audible graph. Neither a failed lookup nor a
+    // bad media response may reset the current listen session or advance the queue.
+    const switchAudioQuality = async (preference: AudioPreference) => {
+      settingsStore.general.musicQuality = preference
+      cancelQualitySwitch()
+      const { audio: old, audioContext: context, input } = audioNodes
+      const track = currentTrack.value
+      if (
+        !old ||
+        !context ||
+        !input ||
+        track?.type !== 'online' ||
+        playbackRecovery.value.phase !== 'ready'
+      )
+        return
+      const revision = trackLoadRevision
+      const accountId = currentNeteaseAccountId()
+      const controller = new AbortController()
+      qualityController = controller
+      qualitySwitch.value = 'loading'
+      const candidate = new Audio()
+      let node: MediaElementAudioSourceNode | undefined
+      let committed = false
+      const check = () => {
+        controller.signal.throwIfAborted()
+        if (
+          disposed ||
+          revision !== trackLoadRevision ||
+          audioNodes.audio !== old ||
+          currentNeteaseAccountId() !== accountId ||
+          old.ended ||
+          candidate.error ||
+          preference !== settingsStore.general.musicQuality
+        )
+          throw new Error('Source superseded')
+      }
+      const waitFor = (event: 'loadedmetadata' | 'canplay' | 'playing') =>
+        new Promise<void>((resolve, reject) => {
+          const done = (ok: boolean) => {
+            clearTimeout(timer)
+            controller.signal.removeEventListener('abort', fail)
+            candidate.removeEventListener('error', fail)
+            candidate.removeEventListener(event, ready)
+            if (ok) resolve()
+            else reject(new Error('Replacement audio unavailable'))
+          }
+          const ready = () => done(true)
+          const fail = () => done(false)
+          const timer = window.setTimeout(fail, 12000)
+          controller.signal.addEventListener('abort', fail, { once: true })
+          candidate.addEventListener('error', fail, { once: true })
+          candidate.addEventListener(event, ready, { once: true })
+          if (event === 'playing') void candidate.play().catch(fail)
+        })
+      try {
+        const next = await getLocalMusic(track.id, '', controller.signal, preference)
+        check()
+        if (
+          !next?.url ||
+          next.type !== 'online' ||
+          next.cache ||
+          String(next.id) !== String(track.id)
+        )
+          throw new Error('No online source')
+        const source = await getTrackSource(next, revision)
+        check()
+        candidate.crossOrigin = 'anonymous'
+        candidate.preload = 'auto'
+        candidate.src = source
+        node = context.createMediaElementSource(candidate)
+        if (candidate.readyState < 1) await waitFor('loadedmetadata')
+        check()
+        const expected = Number(track.dt || track.duration) / 1000 || old.duration
+        if (!Number.isFinite(candidate.duration) || Math.abs(candidate.duration - expected) > 5)
+          throw new Error('Wrong recording')
+        candidate.playbackRate = old.playbackRate
+        candidate.preservesPitch = old.preservesPitch
+        candidate.currentTime = Math.min(old.currentTime, Math.max(0, candidate.duration - 0.25))
+        if (candidate.readyState < 3 || candidate.seeking) await waitFor('canplay')
+        check()
+        if (playbackWanted && !old.paused) await waitFor('playing')
+        check()
+        if (!playbackWanted || old.paused) candidate.pause()
+        if (candidate.paused !== old.paused) throw new Error('Playback changed')
+        if (Math.abs(candidate.currentTime - old.currentTime) > 0.15) {
+          candidate.currentTime = old.currentTime
+        }
+        candidate.playbackRate = old.playbackRate
+        node.connect(input)
+        committed = true
+        collectCurrentNeteasePlayback()
+        neteasePlaybackClock.suspend()
+        bindMediaEvents(old, false)
+        audioNodes.audioSource?.disconnect()
+        old.pause()
+        old.removeAttribute('src')
+        old.load()
+        audioNodes.audio = candidate
+        audioNodes.audioSource = node
+        bindMediaEvents(candidate, true)
+        Object.assign(currentTrack.value!, {
+          url: next.url,
+          cache: false,
+          source: next.source,
+          br: next.br,
+          gain: next.gain,
+          peak: next.peak,
+          audioQuality: next.audioQuality
+        })
+        notePlaybackProgress(candidate.currentTime, true)
+        if (!candidate.paused) resumeNeteasePlaybackClock()
+        qualitySwitch.value = 'idle'
+        recordPlaybackMediaEvent('quality-changed')
+        cacheOnlineTrack(next)
+      } catch {
+        if (qualityController === controller && !committed) qualitySwitch.value = 'failed'
+      } finally {
+        if (!committed) {
+          node?.disconnect()
+          candidate.pause()
+          candidate.removeAttribute('src')
+          candidate.load()
+        }
+        if (qualityController === controller) qualityController = undefined
+      }
     }
 
     const getPrevTrack = () => {
@@ -1979,7 +2145,10 @@ export const usePlayerStore = defineStore(
         if (track.cache) {
           const deleted = await window.mainApi?.invoke('deleteACacheTrack', track.id)
           if (revision !== trackLoadRevision || !playbackWanted) return
-          if (!deleted) { advanceAfterPlaybackFailure(); return }
+          if (!deleted) {
+            advanceAfterPlaybackFailure()
+            return
+          }
         }
         // Both media.error and the rejected play Promise arrive here. Only this revision's
         // first caller can refresh a URL; stale continuations cannot act on another track.
@@ -2359,10 +2528,22 @@ export const usePlayerStore = defineStore(
       await audioNodes.audioContext?.suspend()
     })
 
-    const setDevice = (device: string) => {
-      if ('setSinkId' in AudioContext.prototype) {
-        // @ts-ignore
-        audioNodes.audioContext?.setSinkId(device)
+    const setDevice = async (device: string) => {
+      const context = audioNodes.audioContext as (AudioContext & {
+        sinkId?: string
+        setSinkId?: (id: string) => Promise<void>
+      }) | null
+      if (!context?.setSinkId || disposed || context.state === 'closed') return
+      try {
+        await context.setSinkId(device)
+      } catch {
+        // Closing the window can reject an in-flight output change.
+        if (disposed || audioNodes.audioContext !== context || outputDevice.value !== device) return
+        const actual = typeof context.sinkId === 'string' ? context.sinkId : ''
+        if (actual !== device) {
+          outputDevice.value = actual
+          showToast(t('toast.outputDeviceFailed'))
+        }
       }
     }
 
@@ -2516,23 +2697,15 @@ export const usePlayerStore = defineStore(
       pitchProcessor?.close()
       pitchProcessor = null
       if (audioNodes.audio) {
-        audioNodes.audio.removeEventListener('timeupdate', _handleTimeUpdate)
-        audioNodes.audio.removeEventListener('ended', nextTrackCallback)
-        audioNodes.audio.removeEventListener('play', _handleMediaPlay)
-        audioNodes.audio.removeEventListener('playing', _handleMediaPlaying)
-        audioNodes.audio.removeEventListener('pause', _handleMediaPause)
-        audioNodes.audio.removeEventListener('waiting', _handleMediaWaiting)
-        audioNodes.audio.removeEventListener('stalled', _handleMediaStalled)
-        audioNodes.audio.removeEventListener('seeking', _handleMediaSeeking)
-        audioNodes.audio.removeEventListener('seeked', _handleMediaSeeked)
-        audioNodes.audio.removeEventListener('ratechange', _handleMediaRateChange)
-        audioNodes.audio.removeEventListener('error', _handleMediaError)
+        bindMediaEvents(audioNodes.audio, false)
         neteasePlaybackClock.suspend()
         audioNodes.audio.pause()
         audioNodes.audio.removeAttribute('src')
         audioNodes.audio.load()
 
         audioNodes.audioSource?.disconnect()
+        audioNodes.input?.disconnect()
+        audioNodes.input = null
         audioNodes.biquads.forEach((filter) => {
           filter.disconnect()
         })
@@ -2580,7 +2753,7 @@ export const usePlayerStore = defineStore(
     const configureAudioGraph = async () => {
       const revision = ++audioGraphRevision
       const context = audioNodes.audioContext
-      const source = audioNodes.audioSource
+      const source = audioNodes.input
       const masterGain = audioNodes.masterGain
       if (!context || !source || !masterGain) return
 
@@ -2621,6 +2794,21 @@ export const usePlayerStore = defineStore(
       masterGain.connect(context.destination)
     }
 
+    const bindMediaEvents = (audio: HTMLAudioElement, enabled: boolean) => {
+      const method = enabled ? 'addEventListener' : 'removeEventListener'
+      audio[method]('timeupdate', _handleTimeUpdate)
+      audio[method]('ended', nextTrackCallback)
+      audio[method]('play', _handleMediaPlay)
+      audio[method]('playing', _handleMediaPlaying)
+      audio[method]('pause', _handleMediaPause)
+      audio[method]('waiting', _handleMediaWaiting)
+      audio[method]('stalled', _handleMediaStalled)
+      audio[method]('seeking', _handleMediaSeeking)
+      audio[method]('seeked', _handleMediaSeeked)
+      audio[method]('ratechange', _handleMediaRateChange)
+      audio[method]('error', _handleMediaError)
+    }
+
     const setupAudioNode = async () => {
       const audio = new Audio()
       audio.crossOrigin = 'anonymous'
@@ -2632,17 +2820,7 @@ export const usePlayerStore = defineStore(
       seek.value = progress.value
       playbackRate.value = backRate.value
 
-      audioNodes.audio.addEventListener('timeupdate', _handleTimeUpdate)
-      audioNodes.audio.addEventListener('ended', nextTrackCallback)
-      audioNodes.audio.addEventListener('play', _handleMediaPlay)
-      audioNodes.audio.addEventListener('playing', _handleMediaPlaying)
-      audioNodes.audio.addEventListener('pause', _handleMediaPause)
-      audioNodes.audio.addEventListener('waiting', _handleMediaWaiting)
-      audioNodes.audio.addEventListener('stalled', _handleMediaStalled)
-      audioNodes.audio.addEventListener('seeking', _handleMediaSeeking)
-      audioNodes.audio.addEventListener('seeked', _handleMediaSeeked)
-      audioNodes.audio.addEventListener('ratechange', _handleMediaRateChange)
-      audioNodes.audio.addEventListener('error', _handleMediaError)
+      bindMediaEvents(audio, true)
 
       // Music playback can trade a little output latency for more scheduling headroom.
       audioNodes.audioContext = new AudioContext({
@@ -2659,6 +2837,8 @@ export const usePlayerStore = defineStore(
         }
       }
       audioNodes.audioSource = audioNodes.audioContext.createMediaElementSource(audioNodes.audio)
+      audioNodes.input = audioNodes.audioContext.createGain()
+      audioNodes.audioSource.connect(audioNodes.input)
       await audioNodes.audioContext.suspend()
 
       setConvolver({
@@ -2701,7 +2881,8 @@ export const usePlayerStore = defineStore(
 
       await configureAudioGraph()
 
-      setDevice(outputDevice.value)
+      // A new AudioContext already uses the default output.
+      if (outputDevice.value) void setDevice(outputDevice.value)
     }
 
     const getPic = async (track: Track, size: number = 128) => {
@@ -2836,6 +3017,7 @@ export const usePlayerStore = defineStore(
     }
 
     const resetPlayer = (resetBiq = true) => {
+      cancelQualitySwitch()
       trackLookupController?.abort()
       playbackRecovery.value = { phase: 'idle', attempt: 0 }
       stopPlaybackHealthWatchdog()
@@ -3486,6 +3668,7 @@ export const usePlayerStore = defineStore(
         neteaseRetryTimer = null
       }
       trackLoadRevision += 1
+      cancelQualitySwitch()
       trackLookupController?.abort()
       cancelDurationProbe?.()
       stopPlaybackHealthWatchdog()
@@ -3560,13 +3743,15 @@ export const usePlayerStore = defineStore(
       playPersonalFM,
       playNextFMTrack,
       moveToFMTrash,
+      switchAudioQuality,
+      qualitySwitch,
       playbackRecovery
     }
   },
   {
     persist: {
       // Rebuilt on every track load; broadcasting word arrays on each line change retains native StorageEvents.
-      omit: ['pic', 'title', 'outputDevice', 'globalLyricOffset', 'pitch', 'lyrics', 'currentIndex', 'playbackRecovery']
+      omit: ['pic', 'title', 'outputDevice', 'globalLyricOffset', 'pitch', 'lyrics', 'currentIndex', 'playbackRecovery', 'qualitySwitch']
     }
   }
 )

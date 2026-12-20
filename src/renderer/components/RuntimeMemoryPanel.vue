@@ -26,6 +26,10 @@
             : t('nav.memoryNotOpen')
         }}</strong>
       </div>
+      <div v-for="item in roles.slice(2, 4)" :key="item.key" class="memory-row">
+        <span>{{ t(item.label) }}</span>
+        <strong>{{ formatMiB(sample[item.key]) }}</strong>
+      </div>
       <div class="memory-row">
         <span>{{ t('nav.memoryApp') }}</span>
         <strong>{{ formatMiB(sample.appWorkingSetMiB) }}</strong>
@@ -48,6 +52,33 @@
         {{ failed ? t('nav.memoryStale') : t('nav.memoryUpdated', { time: updatedTime }) }}
       </p>
     </template>
+    <div class="record-actions">
+      <button
+        type="button"
+        :disabled="pending"
+        @click="refresh(recording?.active ? 'stop' : 'start')"
+      >
+        {{ t(recording?.active ? 'nav.memoryStop' : 'nav.memoryStart') }}
+      </button>
+      <button
+        v-if="recording && !recording.active"
+        type="button"
+        :disabled="pending"
+        @click="refresh('clear')"
+        >{{ t('nav.memoryClear') }}</button
+      >
+    </div>
+    <template v-if="recording">
+      <p class="memory-status" role="status">{{
+        t(recording.active ? 'nav.recordingActive' : 'nav.recordingStopped', {
+          seconds: observedSeconds
+        })
+      }}</p>
+      <div v-for="item in roles" :key="item.key" class="memory-row">
+        <span>{{ t(item.label) }} Δ</span>
+        <strong>{{ change(item.key) }}</strong>
+      </div>
+    </template>
     <button type="button" class="memory-copy" :disabled="copying" @click="copySnapshot">
       {{ t(copying ? 'nav.memoryCopying' : 'nav.memoryCopy') }}
     </button>
@@ -59,7 +90,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { RuntimeMemorySample } from '../../types/runtimeMemory'
+import type {
+  MemoryAction,
+  MemoryRecording,
+  RuntimeMemoryReport,
+  RuntimeMemorySample
+} from '../../types/runtimeMemory'
 import { copyDiagnosticsSnapshot } from '../utils/diagnosticsSnapshotSettings'
 
 const { t, locale } = useI18n()
@@ -70,10 +106,26 @@ const failed = ref(false)
 const copying = ref(false)
 const copyStatus = ref('')
 let active = true
-let pending = false
+const pending = ref(false)
+const recording = ref<MemoryRecording>()
+const roles = [
+  { key: 'mainWorkingSetMiB', label: 'nav.memoryMain' },
+  { key: 'desktopLyricsWorkingSetMiB', label: 'nav.memoryLyrics' },
+  { key: 'gpuWorkingSetMiB', label: 'nav.memoryGpu' },
+  { key: 'otherWorkingSetMiB', label: 'nav.memoryOther' },
+  { key: 'appWorkingSetMiB', label: 'nav.memoryApp' }
+] as const
+const change = (key: (typeof roles)[number]['key']) => {
+  const items = recording.value?.history
+  if (!items || items.length < 2) return '—'
+  const first = items[0][key]
+  const last = items.at(-1)![key]
+  if (first == null || last == null) return '—'
+  return (last > first ? '+' : '') + formatMiB(last - first)
+}
 let timer: number | null = null
 
-const formatMiB = (value: number | null) => (value === null ? '—' : `${value.toFixed(1)} MiB`)
+const formatMiB = (value: number | null) => (value == null ? '—' : `${value.toFixed(1)} MiB`)
 const observedSeconds = computed(() =>
   history.value.length < 2 ? 0 : Math.round((history.value.at(-1)!.at - history.value[0].at) / 1000)
 )
@@ -107,16 +159,21 @@ const clearTimer = () => {
   if (timer !== null) window.clearTimeout(timer)
   timer = null
 }
-const refresh = async () => {
+const refresh = async (action?: MemoryAction) => {
   clearTimer()
-  if (!active || pending || document.hidden) return
-  pending = true
+  if (!active || pending.value || document.hidden) return
+  pending.value = true
   try {
-    const result: RuntimeMemorySample | undefined =
-      await window.mainApi?.invoke('get-runtime-memory')
+    const result: RuntimeMemoryReport | undefined = await window.mainApi?.invoke(
+      'get-runtime-memory',
+      action
+    )
     if (!active) return
     if (!result || !Number.isFinite(result.sampledAt)) throw new Error('Memory unavailable')
-    sample.value = result
+    const { recording: session, ...current } = result
+    if (!session && recording.value) history.value = []
+    recording.value = session
+    sample.value = current
     const memory = (
       performance as Performance & {
         memory?: { usedJSHeapSize: number; totalJSHeapSize: number }
@@ -129,6 +186,21 @@ const refresh = async () => {
             allocatedMiB: memory.totalJSHeapSize / 1048576
           }
         : null
+    if (session) {
+      history.value = session.history.flatMap((item) =>
+        item.mainWorkingSetMiB === null
+          ? []
+          : [
+              {
+                at: item.sampledAt,
+                pid: item.mainPid,
+                workingSetMiB: item.mainWorkingSetMiB
+              }
+            ]
+      )
+      failed.value = false
+      return
+    }
     history.value = history.value.filter(
       (item) => item.pid === result.mainPid && result.sampledAt - item.at <= 300_000
     )
@@ -146,7 +218,7 @@ const refresh = async () => {
   } catch {
     if (active) failed.value = true
   } finally {
-    pending = false
+    pending.value = false
     if (active && !document.hidden) timer = window.setTimeout(refresh, 5000)
   }
 }
@@ -163,7 +235,8 @@ const copySnapshot = async () => {
       memoryMonitor: {
         sample: sample.value,
         heapEstimate: heap.value,
-        history: history.value.slice()
+        history: history.value.slice(),
+        recording: recording.value
       }
     })
     if (active) copyStatus.value = 'nav.memoryCopied'
@@ -186,6 +259,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="scss">
+@use '../assets/css/compact-controls' as controls;
 .memory-row {
   display: flex;
   align-items: baseline;
@@ -220,20 +294,16 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: var(--color-secondary);
 }
+.record-actions {
+  display: flex;
+  gap: 6px;
+}
+.record-actions button,
 .memory-copy {
+  @include controls.button;
   width: 100%;
   margin-top: 10px;
-  padding: 8px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  background: var(--color-secondary-bg);
-  color: var(--color-text);
-  font: inherit;
-  cursor: pointer;
-  &:disabled {
-    cursor: default;
-    opacity: 0.6;
-  }
+  border-color: var(--color-border);
 }
 .memory-note {
   margin: 12px 0 0;
