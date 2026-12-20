@@ -93,12 +93,14 @@ jobs:
         run: >-
           yarn playwright test tests/security-hardening.spec.ts tests/feature-regression.spec.ts
 
+
       # Beta verification stays strict on security and build, while the current
       # known formatting and feature-test baseline remains visible in CI.
       - name: Run beta security and playback lifecycle tests
         if: github.event_name == 'push' && github.ref_type == 'branch'
         run: >-
           yarn playwright test tests/security-hardening.spec.ts tests/netease-scrobble-lifecycle.spec.ts
+
 
       - name: Verify generated macOS icon dimensions and artwork integrity
         run: |
@@ -194,7 +196,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ARCH: arm64
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: yarn build --arm64 -p never --mac dmg
+        run: |
+          yarn build --arm64 -p never --mac dmg --config.mac.identity=-
+          codesign --verify --deep --strict --verbose=1 release/*/mac-arm64/VutronMusic.app
 
       - name: Upload formal release package
         uses: actions/upload-artifact@v6
