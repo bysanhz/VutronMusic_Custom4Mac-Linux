@@ -28,6 +28,7 @@ type OsdWindowState = {
 }
 
 const states = new Map<number, OsdWindowState>()
+let cachedLock: boolean | undefined
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const clampUnit = (value: unknown): number => {
@@ -76,13 +77,14 @@ const invalidateMouseState = (): void => {
   for (const state of states.values()) {
     state.ignoringMouse = null
   }
-  setTimeout(updateMousePassthrough, 0)
+  setTimeout(() => {
+    // IPCs 已完成同步写入。仅在锁定状态变化后重新读取，避免每帧解析整个配置文件。
+    cachedLock = undefined
+    updateMousePassthrough()
+  }, 0)
 }
 
-const isCursorInsideRegion = (
-  state: OsdWindowState,
-  region: NormalizedRegion | null
-): boolean => {
+const isCursorInsideRegion = (state: OsdWindowState, region: NormalizedRegion | null): boolean => {
   if (!region?.enabled || state.window.isDestroyed() || !state.window.isVisible()) return false
 
   const bounds = state.window.getBounds()
@@ -103,7 +105,10 @@ function updateMousePassthrough(): void {
   // Linux 端没有桌面歌词锁定按钮，并且渲染层启动时也强制保持解锁。
   // 若 electron-store 中残留旧的 isLock=true，主进程此前仍会把整个窗口设为鼠标穿透，
   // 直接导致边缘 resize handle 收不到 hover/pointerdown。这里让主进程与 Linux UI 语义一致。
-  const locked = process.platform === 'linux' ? false : Boolean(store.get('osdWin.isLock'))
+  if (states.size && cachedLock === undefined) {
+    cachedLock = process.platform === 'linux' ? false : Boolean(store.get('osdWin.isLock'))
+  }
+  const locked = cachedLock === true
 
   for (const [webContentsId, state] of states) {
     if (state.window.isDestroyed()) {
@@ -129,8 +134,7 @@ function updateMousePassthrough(): void {
     }
 
     const insideLockButton = isCursorInsideRegion(state, state.lockRegion)
-    const insideVisibleControls =
-      !state.autoHidden && isCursorInsideRegion(state, state.region)
+    const insideVisibleControls = !state.autoHidden && isCursorInsideRegion(state, state.region)
 
     // 锁定后的停留隐藏只保留“解锁”按钮可交互：
     // 左侧封面/播放控制区虽然仍在 DOM 中，但必须和已隐藏歌词一起穿透。
@@ -138,16 +142,17 @@ function updateMousePassthrough(): void {
     setIgnoreMouse(state, !(insideLockButton || insideVisibleControls))
   }
 
-  if (states.size === 0 && pollTimer) {
+  // 解锁时始终允许鼠标交互。区域及锁定状态变化均有 IPC 通知，无需空转。
+  if (!states.size) cachedLock = undefined
+  if (states.size && locked) {
+    if (!pollTimer) {
+      pollTimer = setInterval(updateMousePassthrough, POLL_INTERVAL_MS)
+      pollTimer.unref?.()
+    }
+  } else if (pollTimer) {
     clearInterval(pollTimer)
     pollTimer = null
   }
-}
-
-const ensurePollTimer = (): void => {
-  if (pollTimer) return
-  pollTimer = setInterval(updateMousePassthrough, POLL_INTERVAL_MS)
-  pollTimer.unref?.()
 }
 
 const ensureOsdWindowState = (event: IpcMainEvent): OsdWindowState | null => {
@@ -174,9 +179,8 @@ const ensureOsdWindowState = (event: IpcMainEvent): OsdWindowState | null => {
   const webContentsId = event.sender.id
   window.once('closed', () => {
     states.delete(webContentsId)
+    updateMousePassthrough()
   })
-
-  ensurePollTimer()
   return state
 }
 
