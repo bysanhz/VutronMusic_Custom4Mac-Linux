@@ -1,11 +1,11 @@
 {
-  "version": "4.0.0-beta.6",
+  "version": "4.0.0-beta.7",
   "channel": "beta",
-  "releaseNotes": ".github/release-notes/v4.0.0-beta.6.md",
+  "releaseNotes": ".github/release-notes/v4.0.0-beta.7.md",
   "platforms": [
     "win-x64-exe",
     "linux-amd64-deb",
     "mac-arm64-dmg"
   ],
-  "note": "Publish v4.0.0-beta.6 with in-player quality switching, per-track cache management, video browsing and listening history improvements."
+  "note": "Publish v4.0.0-beta.7 with multi-select artist blocking and reduced polling for unlocked desktop lyrics."
 }

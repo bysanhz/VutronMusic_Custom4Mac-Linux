@@ -10,7 +10,7 @@
 
 ![当前首页：彩虹主题与新场景素材](.github/screenshots/home.webp)
 
-> 当前源码版本为 **4.0.0-beta.6**。已发布的安装包及其功能以 [GitHub Releases](https://github.com/bysanhz/VutronMusic_Custom4Mac-Linux/releases) 为准。[查看本次改动](docs/beta-6.md)
+> 当前源码版本为 **4.0.0-beta.7**。已发布的安装包及其功能以 [GitHub Releases](https://github.com/bysanhz/VutronMusic_Custom4Mac-Linux/releases) 为准。[查看本次改动](.github/release-notes/v4.0.0-beta.7.md)
 
 ## 功能一览
 
