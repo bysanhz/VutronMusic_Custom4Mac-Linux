@@ -421,6 +421,15 @@ test('reset requires confirmation and leaves an empty player ready for the next 
   expect(errors).toEqual([])
 })
 
+const applyMainWindowStyles = async () => {
+  // The isolated player mounts views without App.vue and its forced global text size.
+  const filename = resolve('src/renderer/App.vue')
+  const style = parse(readFileSync(filename, 'utf8')).descriptor.styles[0]
+  const css = compileStyle({ filename, id: 'app', source: style.content, preprocessLang: 'scss' })
+  expect(css.errors).toEqual([])
+  await page.addStyleTag({ content: css.code })
+}
+
 test('monthly sync labels fit inside their circles with the main window font rules', async ({}, testInfo) => {
   await app.evaluate(({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows()[0]
@@ -429,12 +438,7 @@ test('monthly sync labels fit inside their circles with the main window font rul
   })
   await page.goto(page.url() + '?ui=1')
   await page.waitForFunction(() => !!(window as any).playbackProbe)
-  // The isolated player mounts views without App.vue and its forced global text size.
-  const filename = resolve('src/renderer/App.vue')
-  const style = parse(readFileSync(filename, 'utf8')).descriptor.styles[0]
-  const css = compileStyle({ filename, id: 'app', source: style.content, preprocessLang: 'scss' })
-  expect(css.errors).toEqual([])
-  await page.addStyleTag({ content: css.code })
+  await applyMainWindowStyles()
   await page.evaluate(async () => {
     const probe = (window as any).playbackProbe
     probe.data.user = { userId: 42, nickname: 'Layout test' }
@@ -2005,6 +2009,96 @@ test('an unavailable paused resume clears old bytes without advancing or startin
   expect(await page.evaluate(() => (window as any).playbackProbe.audioElements[0].paused)).toBe(
     true
   )
+  expect(errors).toEqual([])
+})
+
+const openCollaborationBlocklist = async (startPlaying: boolean) => {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1302, 920))
+  await page.goto(page.url() + '?ui=1')
+  await page.waitForFunction(() => !!(window as any).playbackProbe)
+  await applyMainWindowStyles()
+  await play([1, 2, 3])
+  await expect.poll(playing).toBe(true)
+  await page.evaluate(async (startPlaying) => {
+    const probe = (window as any).playbackProbe
+    if (!startPlaying) await probe.player.playOrPause()
+    probe.settings.general.language = 'zh'
+    document.documentElement.dataset.accentTheme = 'rainbow'
+    document.querySelector<HTMLElement>('#app')!.style.setProperty('--app-global-font-size', '16px')
+    probe.player.currentTrack.name = 'ちいさな冒険者'
+    probe.player.currentTrack.ar = [
+      { id: 11, name: '雨宮天' },
+      { id: 12, name: '高橋李依' },
+      { id: 13, name: '茅野愛衣' },
+      { id: 13, name: 'Duplicate' }
+    ]
+    probe.skips = []
+    probe.player.$onAction(({ name }: { name: string }) => {
+      if (name === '_playNextTrack') {
+        probe.skips.push(probe.blocklist.blockedArtists.map((a: { key: string }) => a.key))
+      }
+    })
+    await probe.mountHeartAssistant()
+  }, startPlaying)
+  await page.locator('.heart-mode-trigger').click()
+  await page.getByRole('tab', { name: '黑名单' }).click()
+  return page.locator('.blocklist-card-current')
+}
+
+test('collaborator selections block only the chosen artists before a single skip', async ({}, testInfo) => {
+  const card = await openCollaborationBlocklist(true)
+  const confirm = card.getByRole('button', { name: /拉黑所选/ })
+  await expect(confirm).toBeDisabled()
+  await expect(card.locator('.artist-choice')).toHaveCount(3)
+  await card.getByLabel('雨宮天').check()
+  await card.getByLabel('茅野愛衣').check()
+  await expect(card.getByLabel('高橋李依')).not.toBeChecked()
+  await expect(card.getByLabel('全选')).toHaveJSProperty('indeterminate', true)
+  await expect(confirm).toHaveText('拉黑所选 (2)')
+  expect(await trackId()).toBe(1)
+  expect(await playing()).toBe(true)
+  expect(await page.evaluate(() => (window as any).playbackProbe.blocklist.blockedArtists)).toEqual([])
+  expect(await card.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+  await card.screenshot({ path: testInfo.outputPath('artist-selection.png'), animations: 'disabled' })
+  await confirm.click()
+  await expect.poll(trackId).toBe(2)
+  expect(await page.evaluate(() => (window as any).playbackProbe.skips)).toEqual([
+    ['netease:artist:11', 'netease:artist:13']
+  ])
+  await expect(page.locator('.blocklist-card-artists .blocklist-entry')).toHaveCount(2)
+  await expect(page.locator('.blocklist-card-songs .blocklist-entry')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('collaborator selection clears on navigation and select all respects paused playback', async () => {
+  const card = await openCollaborationBlocklist(false)
+  const all = card.getByLabel('全选')
+  const confirm = card.getByRole('button', { name: /拉黑所选/ })
+  await all.check()
+  await expect(confirm).toHaveText('拉黑所选 (3)')
+  await all.uncheck()
+  await expect(confirm).toBeDisabled()
+  await all.check()
+  await page.locator('.heart-mode-panel .close').click()
+  await page.locator('.heart-mode-trigger').click()
+  await expect(confirm).toBeDisabled()
+  await card.getByLabel('雨宮天').check()
+  await page.evaluate(() => {
+    const { player } = (window as any).playbackProbe
+    player.currentTrack = { ...player.currentTrack, id: 4, name: 'Another collaboration' }
+  })
+  await expect(confirm).toBeDisabled()
+  await all.check()
+  await confirm.click()
+  await expect(page.locator('.blocklist-card-artists .blocklist-entry')).toHaveCount(3)
+  expect(await trackId()).toBe(4)
+  expect(await playing()).toBe(false)
+  expect(await page.evaluate(() => (window as any).playbackProbe.skips)).toEqual([])
+  await card.getByRole('button', { name: '解除歌手拉黑： 雨宮天' }).click()
+  await all.check()
+  await expect(confirm).toHaveText('拉黑所选 (1)')
+  await confirm.click()
+  await expect(page.locator('.blocklist-card-artists .blocklist-entry')).toHaveCount(3)
   expect(errors).toEqual([])
 })
 

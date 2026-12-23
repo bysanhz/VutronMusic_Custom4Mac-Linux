@@ -143,18 +143,27 @@ export const useMusicBlocklistStore = defineStore(
       return true
     }
 
+    const blockArtists = (
+      artists: readonly BlockableArtist[],
+      track: Pick<BlockableTrack, 'type' | 'source'>
+    ): number => {
+      const keys = new Set(blockedArtists.value.map((item) => item.key))
+      const additions: BlockedArtist[] = []
+      const addedAt = Date.now()
+      for (const artist of artists) {
+        const key = getArtistBlockKey(artist, track)
+        if (!key || keys.has(key)) continue
+        keys.add(key)
+        additions.push({ key, name: String(artist.name || '#' + artist.id), addedAt })
+      }
+      if (additions.length) blockedArtists.value = [...additions, ...blockedArtists.value]
+      return additions.length
+    }
+
     const blockArtist = (
       artist: BlockableArtist,
       track: Pick<BlockableTrack, 'type' | 'source'>
-    ): boolean => {
-      const key = getArtistBlockKey(artist, track)
-      if (!key || blockedArtists.value.some((item) => item.key === key)) return false
-      blockedArtists.value = [
-        { key, name: String(artist.name || '#' + artist.id), addedAt: Date.now() },
-        ...blockedArtists.value
-      ]
-      return true
-    }
+    ): boolean => blockArtists([artist], track) > 0
 
     const unblockSong = (key: string): void => {
       blockedSongs.value = blockedSongs.value.filter((item) => item.key !== key)
@@ -173,6 +182,7 @@ export const useMusicBlocklistStore = defineStore(
       isNeteaseCandidateBlocked,
       blockSong,
       blockArtist,
+      blockArtists,
       unblockSong,
       unblockArtist
     }

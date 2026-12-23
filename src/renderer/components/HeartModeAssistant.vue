@@ -512,24 +512,59 @@
                   </span>
                 </button>
                 <div class="blocklist-heading blocklist-artists-label">
-                  {{ texts.blocklistCurrentArtists }}
+                  {{
+                    canSelectArtists ? texts.blocklistMultiArtists : texts.blocklistCurrentArtists
+                  }}
                 </div>
-                <div v-if="currentArtists.length" class="blocklist-artist-actions">
-                  <button
-                    v-for="artist in currentArtists"
-                    :key="artist.key"
-                    type="button"
-                    class="blocklist-action blocklist-action-artist"
-                    :class="{ active: artist.blocked }"
-                    :aria-pressed="artist.blocked"
-                    @click.stop="toggleCurrentArtist(artist)"
-                  >
-                    <SvgIcon icon-class="user" />
-                    <span>
-                      {{ artist.blocked ? texts.unblockArtist : texts.blockArtist }}
-                      {{ artist.name }}
-                    </span>
-                  </button>
+                <div
+                  v-if="currentArtists.length"
+                  role="group"
+                  :aria-label="texts.blocklistCurrentArtists"
+                >
+                  <div class="blocklist-artist-actions">
+                    <template v-for="artist in currentArtists" :key="artist.key">
+                      <label
+                        v-if="canSelectArtists && !artist.blocked"
+                        class="blocklist-action blocklist-action-artist artist-choice"
+                        :class="{ active: selectedArtistKeys.includes(artist.key) }"
+                      >
+                        <input v-model="selectedArtistKeys" type="checkbox" :value="artist.key" />
+                        <span>{{ artist.name }}</span>
+                      </label>
+                      <button
+                        v-else
+                        type="button"
+                        class="blocklist-action blocklist-action-artist"
+                        :class="{ active: artist.blocked }"
+                        :aria-pressed="artist.blocked"
+                        @click.stop="toggleCurrentArtist(artist)"
+                      >
+                        <SvgIcon icon-class="user" />
+                        <span>
+                          {{ artist.blocked ? texts.unblockArtist : texts.blockArtist }}
+                          {{ artist.name }}
+                        </span>
+                      </button>
+                    </template>
+                  </div>
+                  <div v-if="canSelectArtists" class="artist-batch">
+                    <label class="artist-select-all">
+                      <input
+                        v-model="allArtistsSelected"
+                        type="checkbox"
+                        :indeterminate="selectedArtists.length > 0 && !allArtistsSelected"
+                      />
+                      {{ texts.selectAllArtists }}
+                    </label>
+                    <button
+                      type="button"
+                      class="blocklist-action blocklist-action-artist artist-confirm"
+                      :disabled="!selectedArtists.length"
+                      @click.stop="blockSelectedArtists(selectedArtists)"
+                    >
+                      {{ texts.blockSelectedArtists }} ({{ selectedArtists.length }})
+                    </button>
+                  </div>
                 </div>
                 <div v-else class="blocklist-empty">{{ texts.blocklistNoArtist }}</div>
               </template>
@@ -769,7 +804,10 @@ const TEXTS = {
     blocklistShortcut: '不想听？管理歌曲和歌手黑名单',
     blocklistHint: '拉黑规则长期保存，自动过滤心动推荐与播放；不会删除原歌单或喜欢记录。',
     blocklistCurrent: '当前歌曲',
-    blocklistCurrentArtists: '当前歌曲的歌手（合唱可单独选择）',
+    blocklistCurrentArtists: '当前歌曲的歌手',
+    blocklistMultiArtists: '合唱歌手（可多选）',
+    selectAllArtists: '全选',
+    blockSelectedArtists: '拉黑所选',
     blocklistNoTrack: '请先播放一首歌，再从这里拉黑。',
     blocklistNoArtist: '当前歌曲没有可识别的歌手信息。',
     blockSong: '拉黑歌曲：',
@@ -916,7 +954,10 @@ const TEXTS = {
     blocklistShortcut: '不想聽？管理歌曲及歌手黑名單',
     blocklistHint: '封鎖規則會持久保存，自動過濾心動推薦與播放；不會刪除原歌單或喜歡記錄。',
     blocklistCurrent: '目前歌曲',
-    blocklistCurrentArtists: '目前歌曲的歌手（合唱可分別選擇）',
+    blocklistCurrentArtists: '目前歌曲的歌手',
+    blocklistMultiArtists: '合唱歌手（可多選）',
+    selectAllArtists: '全選',
+    blockSelectedArtists: '封鎖所選',
     blocklistNoTrack: '請先播放一首歌，再由此封鎖。',
     blocklistNoArtist: '目前歌曲沒有可識別的歌手資訊。',
     blockSong: '封鎖歌曲：',
@@ -1076,7 +1117,10 @@ const TEXTS = {
     blocklistHint:
       'Blocks persist across sessions and filter recommendations and playback without deleting playlists or likes.',
     blocklistCurrent: 'Current track',
-    blocklistCurrentArtists: 'Artists on this track (choose collaborators separately)',
+    blocklistCurrentArtists: 'Artists on this track',
+    blocklistMultiArtists: 'Artists (select one or more)',
+    selectAllArtists: 'Select all',
+    blockSelectedArtists: 'Block selected',
     blocklistNoTrack: 'Play a track to block it or its artists.',
     blocklistNoArtist: 'No identifiable artists for the current track.',
     blockSong: 'Block track:',
@@ -1110,9 +1154,11 @@ const currentSongBlocked = computed(() =>
 const currentArtists = computed(() => {
   const track = currentTrack.value
   if (!track) return []
+  const seen = new Set<string>()
   return getTrackBlockArtists(track).flatMap((artist) => {
     const key = getArtistBlockKey(artist, track)
-    if (!key) return []
+    if (!key || seen.has(key)) return []
+    seen.add(key)
     return [
       {
         id: artist.id,
@@ -1122,6 +1168,21 @@ const currentArtists = computed(() => {
       }
     ]
   })
+})
+
+const selectedArtistKeys = ref<string[]>([])
+const availableArtists = computed(() => currentArtists.value.filter((artist) => !artist.blocked))
+const canSelectArtists = computed(
+  () => currentArtists.value.length > 1 && availableArtists.value.length > 0
+)
+const selectedArtists = computed(() =>
+  availableArtists.value.filter((artist) => selectedArtistKeys.value.includes(artist.key))
+)
+const allArtistsSelected = computed({
+  get: () => selectedArtists.value.length === availableArtists.value.length,
+  set: (all: boolean) => {
+    selectedArtistKeys.value = all ? availableArtists.value.map((artist) => artist.key) : []
+  }
 })
 
 const skipBlockedCurrentTrack = (): void => {
@@ -1148,18 +1209,17 @@ const toggleCurrentSong = (): void => {
   }
 }
 
-const toggleCurrentArtist = (artist: BlockableArtist): void => {
+const blockSelectedArtists = (artists: BlockableArtist[]): void => {
   const track = currentTrack.value
-  if (!track) return
-  const key = getArtistBlockKey(artist, track)
-  if (!key) return
-  if (musicBlocklistStore.isArtistBlocked(artist, track)) {
-    musicBlocklistStore.unblockArtist(key)
-    stateStore.showToast(texts.value.blocklistRemoved)
-  } else if (musicBlocklistStore.blockArtist(artist, track)) {
-    stateStore.showToast(texts.value.blocklistAdded)
-    skipBlockedCurrentTrack()
-  }
+  if (!track || !musicBlocklistStore.blockArtists(artists, track)) return
+  selectedArtistKeys.value = []
+  stateStore.showToast(texts.value.blocklistAdded)
+  skipBlockedCurrentTrack()
+}
+
+const toggleCurrentArtist = (artist: (typeof currentArtists.value)[number]): void => {
+  if (artist.blocked) removeBlockedArtist(artist.key)
+  else blockSelectedArtists([artist])
 }
 
 const removeBlockedSong = (key: string): void => {
@@ -1290,6 +1350,16 @@ type HeartModePanelPage = 'main' | 'settings' | 'blocklist' | 'guide'
 const panelOpen = ref(false)
 const panelPage = ref<HeartModePanelPage>('main')
 watch([panelOpen, panelPage], () => closeProfileDropdown())
+watch(
+  [
+    panelOpen,
+    panelPage,
+    () => currentTrack.value && (getSongBlockKey(currentTrack.value) ?? currentTrack.value)
+  ],
+  () => {
+    selectedArtistKeys.value = []
+  }
+)
 const sessionVersion = ref(0)
 const seedNames = ref<Record<string, string>>({})
 
@@ -1982,6 +2052,49 @@ onBeforeUnmount(() => {
 .blocklist-action.active {
   border-color: var(--color-primary);
   color: var(--color-primary);
+}
+
+.artist-choice {
+  box-sizing: border-box;
+  padding: 6px 8px;
+  gap: 5px;
+}
+
+.artist-choice input,
+.artist-select-all input {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--rainbow-5, var(--mono-accent-ink, var(--color-primary))) !important;
+  cursor: pointer;
+}
+
+.artist-batch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.artist-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.artist-confirm {
+  margin-inline-start: auto;
+  overflow-wrap: anywhere;
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
 }
 
 .blocklist-entry {

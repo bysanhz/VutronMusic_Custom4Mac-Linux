@@ -62,6 +62,28 @@ test('blocking any collaborator excludes the track without conflating same-name 
   expect(blocklist.isTrackBlocked(collaboration)).toBe(false)
 })
 
+test('a batch adds unique artists once and preserves prior blocks and service boundaries', () => {
+  const list = useMusicBlocklistStore()
+  const track = { type: 'online' }
+  list.blockArtist({ id: 1, name: 'Existing' }, track)
+  const updates: number[] = []
+  list.$subscribe((_, state) => updates.push(state.blockedArtists.length), { flush: 'sync' })
+  const artists = [
+    { id: 1, name: 'New spelling' },
+    { id: 2, name: 'A' },
+    { id: '2', name: 'Alias' },
+    { name: 'B' },
+    { name: ' b ' },
+    { name: ' ' }
+  ]
+  expect(list.blockArtists(artists, track)).toBe(2)
+  expect(list.blockArtists(artists, track)).toBe(0)
+  expect(updates).toEqual([3])
+  expect(list.blockedArtists.map((item) => item.name)).toEqual(['A', 'B', 'Existing'])
+  expect(list.isTrackBlocked({ type: 'local', ar: artists })).toBe(false)
+  expect(list.blockedSongs).toHaveLength(0)
+})
+
 test('artists without service IDs match names only inside the same source', () => {
   const blocklist = useMusicBlocklistStore()
   const local = {
